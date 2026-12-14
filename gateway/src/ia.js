@@ -21,80 +21,24 @@ function cargarPrompt() {
 
 const PROMPT = cargarPrompt();
 
-const ESTILOS = [
-    'abre con una observación de campo breve y luego explica los valores',
-    'empieza por la conclusión y después justifícala con los datos',
-    'usa una comparación cotidiana para explicar lo que muestra la serie',
-    'responde como una nota breve de bitácora comunitaria',
-    'destaca primero el hallazgo más llamativo y luego da el contexto',
-    'habla en segunda persona, como si acompañaras al líder comunitario',
-    'cierra con una recomendación concreta y fácil de recordar'
-];
-
-const ANGULOS = [
-    'enfócate en la evolución de las últimas 24 horas',
-    'menciona si el comportamiento parece asociado a lluvias o sedimentos',
-    'compara la última lectura con el promedio de la serie consultada',
-    'señala qué parámetro conviene vigilar en la próxima lectura',
-    'explica qué significa el resultado para el consumo y para el riego',
-    'resalta la diferencia entre un valor puntual y una tendencia'
-];
-
-function aleatorio(lista) {
-    return lista[Math.floor(Math.random() * lista.length)];
-}
-
-function instruccionDeEstilo() {
-    return `Para esta respuesta, ${aleatorio(ESTILOS)}. Además, ${aleatorio(ANGULOS)}.`;
-}
-
 const REPORTES = {
     'Buena': {
-        explicacion: 'El agua del tanque está dentro de los límites recomendados para consumo habitual.',
-        recomendaciones: ['Mantén la tapa del tanque cerrada', 'Realiza la limpieza programada del tanque']
+        explicacion: 'El agua está dentro de los límites recomendados para consumo habitual.',
+        recomendaciones: ['Mantén la tapa del tanque cerrada', 'Realiza la limpieza programada']
     },
     'Aceptable': {
-        explicacion: 'Algunos valores se acercan a los límites, pero el agua todavía está en un rango tolerable.',
+        explicacion: 'Algunos valores se acercan a los límites, pero el agua está en rango tolerable.',
         recomendaciones: ['Revisa el tanque en los próximos días', 'Si es para beber, se recomienda hervirla']
     },
     'Riesgo': {
-        explicacion: 'Un parámetro está fuera del rango seguro, probablemente por arrastre de sedimentos después de lluvias.',
+        explicacion: 'Un parámetro está fuera de rango, probablemente por sedimentos tras lluvias.',
         recomendaciones: ['Hierve el agua al menos 5 minutos antes de beberla', 'Avisa al líder de la comunidad']
     },
     'No apta': {
         explicacion: 'Varios parámetros están alterados. El agua no es segura para el consumo.',
-        recomendaciones: ['No consumas esta agua', 'Usa una fuente alternativa y reporta al administrador local']
+        recomendaciones: ['No consumas esta agua', 'Usa una fuente alternativa y reporta al administrador']
     }
 };
-
-function describirLectura(lectura) {
-    return ['ph', 'turbidez', 'conductividad', 'temperatura']
-        .map((variable) => {
-            const configuracion = UMBRALES[variable];
-            const estado = estadoParametro(variable, lectura[variable]);
-            const etiqueta = estado === 'fuera' ? 'fuera de rango' : estado === 'alerta' ? 'cerca del límite' : 'normal';
-            return `${configuracion.nombre}: ${lectura[variable].toFixed(configuracion.decimales)} ${configuracion.unidad} (${etiqueta})`;
-        })
-        .join('; ');
-}
-
-function generarReporteLocal(lectura) {
-    if (!lectura) {
-        return {
-            explicacion: 'Todavía no hay lecturas registradas para este tanque. Verifica que el sensor esté enviando datos.',
-            recomendaciones: ['Revisa la conexión del nodo y la red LoRaWAN', 'Confirma que el gateway esté recibiendo mensajes MQTT']
-        };
-    }
-
-    const reporte = REPORTES[lectura.clasificacion] || REPORTES['Aceptable'];
-
-    return {
-        explicacion: `${reporte.explicacion} Lectura actual: ${describirLectura(lectura)}.`,
-        recomendaciones: reporte.recomendaciones,
-        clasificacion: lectura.clasificacion,
-        fecha: lectura.fecha
-    };
-}
 
 function responderConReglas(lectura, pregunta) {
     if (!lectura) {
@@ -102,20 +46,20 @@ function responderConReglas(lectura, pregunta) {
     }
 
     const texto = pregunta.toLowerCase();
-    const resumen = `Última lectura: pH ${lectura.ph.toFixed(2)}, turbidez ${lectura.turbidez.toFixed(2)} NTU, conductividad ${lectura.conductividad.toFixed(0)} µS/cm y temperatura ${lectura.temperatura.toFixed(1)} °C. Clasificación: ${lectura.clasificacion}.`;
+    const resumen = `Última lectura: pH ${lectura.ph.toFixed(2)}, turbidez ${lectura.turbidez.toFixed(2)} NTU, conductividad ${lectura.conductividad.toFixed(0)} µS/cm, temperatura ${lectura.temperatura.toFixed(1)} °C. Clasificación: ${lectura.clasificacion}.`;
     const reporte = REPORTES[lectura.clasificacion] || REPORTES['Aceptable'];
 
     if (/beb|consum|tomar|cocin|segur|apta|interpret|lectura|diagn|recomend/.test(texto)) {
         return `${resumen}\n${reporte.explicacion}\n${reporte.recomendaciones.join('. ')}.`;
     }
     if (/turbidez/.test(texto)) {
-        return `La turbidez mide los sedimentos que enturbian el agua. El límite de referencia es ${UMBRALES.turbidez.max} NTU y ahora está en ${lectura.turbidez.toFixed(2)} NTU. Después de lluvias suele subir.`;
+        return `La turbidez mide sedimentos que enturbian el agua. Límite: ${UMBRALES.turbidez.max} NTU. Actual: ${lectura.turbidez.toFixed(2)} NTU. Sube tras lluvias.`;
     }
     if (/conductividad/.test(texto)) {
-        return `La conductividad indica la cantidad de sales disueltas. Ahora está en ${lectura.conductividad.toFixed(0)} µS/cm y el rango recomendado es ${UMBRALES.conductividad.min}–${UMBRALES.conductividad.max} µS/cm.`;
+        return `La conductividad indica sales disueltas. Actual: ${lectura.conductividad.toFixed(0)} µS/cm. Rango: ${UMBRALES.conductividad.min}–${UMBRALES.conductividad.max} µS/cm.`;
     }
     if (/ph|riego|agua|tanque|sensor|bater/.test(texto)) {
-        return `${resumen}\nPara riego, estos valores son aceptables mientras la clasificación no sea "No apta".`;
+        return `${resumen}\nPara riego es aceptable mientras la clasificación no sea "No apta".`;
     }
     return 'Soy el asistente de calidad del agua de tu comunidad. Pregúntame si el agua es apta para consumo, qué significa la turbidez o la conductividad, o cómo interpretar la última lectura.';
 }
@@ -187,15 +131,18 @@ async function consultarModelo(mensajes, { temperature = 0.85, maxTokens = 450 }
                     model: modelo,
                     messages: mensajes,
                     temperature,
-                    max_tokens: maxTokens
+                    // Los modelos locales con "reasoning" gastan tokens en el pensamiento
+                    // antes de responder; se les da margen extra para que no devuelvan vacío.
+                    max_tokens: configuracion.tipo === 'local' ? Math.max(maxTokens, 1600) : maxTokens
                 }),
-                signal: AbortSignal.timeout(8000)
+                // Los modelos locales (LM Studio) son más lentos que los de API; se les da más margen.
+                signal: AbortSignal.timeout(configuracion.tipo === 'local' ? 90000 : 8000)
             });
 
             if (!respuesta.ok) {
                 console.warn(`La IA (${modelo}) respondió con estado ${respuesta.status}; se probará otra opción o el análisis local.`);
                 // Sin clave válida o sin saldo no tiene sentido seguir intentando.
-                if ([401, 402].includes(respuesta.status)) return null;
+                if (respuesta.status === 401) return null;
                 continue;
             }
 
@@ -352,7 +299,7 @@ export async function generarReporte(lectura, contexto = {}) {
             { role: 'system', content: PROMPT },
             {
                 role: 'user',
-                content: `Tarea: genera el reporte de calidad del agua para el tanque ${lectura.nodoId}.\n${instruccionDeEstilo()}\nResponde solo con el formato de reporte indicado en las instrucciones.\n\ncontexto_datos:\n${JSON.stringify(datos, null, 2)}`
+                content: `Tarea: genera el reporte de calidad del agua para el tanque ${lectura.nodoId}. Responde solo con el formato de reporte indicado en las instrucciones.\n\ncontexto_datos:\n${JSON.stringify(datos, null, 2)}`
             }
         ],
         { temperature: 0.9, maxTokens: 700 }
@@ -397,7 +344,7 @@ export async function responderPregunta(lectura, pregunta, contexto = {}) {
 
     mensajes.push({
         role: 'user',
-        content: `Pregunta del usuario: ${pregunta}\n${instruccionDeEstilo()}\nResponde en texto plano, sin JSON. Sé preciso, profesional y organizado; evita textos largos.\n\ncontexto_datos:\n${JSON.stringify(datos, null, 2)}`
+        content: `Pregunta del usuario: ${pregunta}\nResponde en texto plano, sin JSON. Sé preciso, profesional y organizado; evita textos largos.\n\ncontexto_datos:\n${JSON.stringify(datos, null, 2)}`
     });
 
     const contenido = await consultarModelo(mensajes, { temperature: 0.6, maxTokens: 320 });

@@ -1,6 +1,7 @@
-const TIEMPO_MAXIMO_CHAT_MS = 25000;
+// Los modelos locales (LM Studio) pueden tardar más de 25 s en responder.
+const TIEMPO_MAXIMO_CHAT_MS = 120000;
 
-const MENSAJE_BIENVENIDA = "Hola, soy HelioWater, tu asistente de calidad del agua. Te ayudo a entender la última lectura del tanque y a decidir si el agua es segura para beber, cocinar o regar. ¿Qué te gustaría saber?";
+const MENSAJE_BIENVENIDA = "Hola, soy HelioWater. ¿Qué quieres saber del agua de hoy: pH, turbidez u otro parámetro?";
 const MENSAJE_ERROR = "No pude conectar con el servicio de análisis en este momento. Mientras tanto, puedes revisar la categoría de calidad y los valores del Dashboard. Si el problema continúa, avisa al administrador del sistema.";
 const MENSAJE_INVALIDO = "Tu pregunta contiene caracteres que no puedo procesar. Escríbela usando solo letras, números y signos de puntuación.";
 

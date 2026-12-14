@@ -104,3 +104,36 @@ test('estadoIA informa el proveedor activo', () => {
     assert.equal(estadoIA().proveedor, 'openrouter');
     assert.equal(estadoIA().modelo, 'modelo/de-prueba');
 });
+
+test('las consultas rápidas también llegan al modelo con el valor real en el contexto', async () => {
+    const respuesta = await responderPregunta(lectura, '¿Cuál es el último pH?', {
+        historial: [{ rol: 'ia', contenido: 'pH 3.50' }]
+    });
+    // La respuesta es la del modelo; el valor correcto viaja en el contexto.
+    assert.equal(respuesta, 'La serie consultada muestra un evento puntual de turbidez; vigila la próxima lectura.');
+    const contenido = ultimaPeticion.body.messages.at(-1).content;
+    assert.ok(contenido.includes('último pH'));
+    assert.match(contenido, /"ph": 7\.4/);
+    assert.doesNotMatch(contenido, /3\.50/);
+});
+
+test('sin proveedor, las consultas rápidas usan la lectura exacta del tanque', async () => {
+    process.env.OPENROUTER_URL = `${base}/falla`;
+    const respuesta = await responderPregunta(lectura, 'ph');
+    assert.match(respuesta, /pH 7\.40/);
+    assert.ok(respuesta.includes('nodo-01'));
+    process.env.OPENROUTER_URL = `${base}/api/v1/chat/completions`;
+});
+
+test('el mensaje de la interfaz y la predicción viajan juntos a OpenRouter', async () => {
+    const prediccion = { clase: 'Riesgo', modelo: 'random_forest', votos: 0.83, fecha: lectura.fecha };
+    const pregunta = 'Interpreta la predicción del tanque';
+    await responderPregunta(lectura, pregunta, { lecturas: [lectura], prediccion });
+    const contenido = ultimaPeticion.body.messages.at(-1).content;
+    assert.ok(contenido.includes(pregunta));
+    const datos = JSON.parse(contenido.split('contexto_datos:\n').at(-1));
+    assert.equal(datos.prediccion_ml.acuerdo_arboles_porcentaje, 83);
+    assert.equal(datos.prediccion_ml.clase, prediccion.clase);
+    assert.equal(datos.prediccion_ml.fecha, lectura.fecha);
+    assert.equal(datos.ultima_lectura.ph, lectura.ph);
+});

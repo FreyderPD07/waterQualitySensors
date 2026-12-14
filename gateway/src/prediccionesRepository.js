@@ -16,42 +16,15 @@ function normalizarFecha(valor, finDelDia = false) {
     return Number.isNaN(fecha.getTime()) ? null : fecha.toISOString();
 }
 
-// Inserta un documento de predicción ya normalizado.
-export async function guardarPrediccion(prediccion) {
-    if (!prediccion?.nodoId || !prediccion.fecha || !prediccion.clase) return null;
-    const documento = {
-        nodoId: String(prediccion.nodoId),
-        fecha: new Date(prediccion.fecha).toISOString(),
-        clase: String(prediccion.clase),
-        confianza: typeof prediccion.confianza === 'number' ? prediccion.confianza : null,
-        modelo: prediccion.modelo || MODELO,
-        entradas: {
-            ph: prediccion.ph ?? null,
-            turbidez: prediccion.turbidez ?? null,
-            conductividad: prediccion.conductividad ?? null,
-            temperatura: prediccion.temperatura ?? null
-        }
-    };
-    const resultado = await getDb().collection(COLECCION).insertOne(documento);
-    return resultado.insertedId;
-}
-
-// A partir de una lectura normalizada genera y guarda la predicción del modelo.
-// La clasificación actual actúa como salida del Random Forest; cuando el modelo
-// real esté integrado, aquí se invocará y se guardará también la confianza.
-export async function registrarPrediccion(lectura) {
-    if (!lectura?.nodoId || !lectura.fecha || !lectura.clasificacion) return null;
-    return guardarPrediccion({
-        nodoId: lectura.nodoId,
-        fecha: lectura.fecha,
-        clase: lectura.clasificacion,
-        entradas: {
-            ph: lectura.ph,
-            turbidez: lectura.turbidez,
-            conductividad: lectura.conductividad,
-            temperatura: lectura.temperatura
-        }
+// Se exige el mismo ID, tanque y fecha. Nunca se une la predicción anterior.
+export async function prediccionDeLectura(lectura) {
+    if (!lectura?.lecturaId) return null;
+    const p = await getDb().collection(COLECCION).findOne({
+        lecturaId: lectura.lecturaId, nodoId: lectura.nodoId, fecha: lectura.fecha
     });
+    if (!p) return null;
+    return { clase: p.clase, modelo: p.modelo, version: p.version,
+        votos: p.confianza, entrenamiento: p.entrenamiento, fecha: p.fecha };
 }
 
 // Consulta las predicciones guardadas, filtradas por nodo y rango de fechas.
@@ -70,11 +43,12 @@ export async function obtenerPredicciones({ nodoId, desde, hasta, limite = 5000 
     const documentos = await getDb()
         .collection(COLECCION)
         .find(filtro)
-        .sort({ fecha: 1 })
+        .sort({ fecha: -1 })
         .limit(Math.min(Math.max(Number(limite) || 5000, 1), 20000))
         .toArray();
 
-    return documentos.map((documento) => ({
+    return documentos.reverse().map((documento) => ({
+        lecturaId: documento.lecturaId, origen: documento.origen, version: documento.version,
         nodoId: documento.nodoId,
         fecha: documento.fecha,
         clase: documento.clase,
@@ -93,7 +67,7 @@ export function obtenerPrediccionesDemo({ nodoId, desde, hasta, limite = 5000 } 
         fecha: lectura.fecha,
         clase: lectura.clasificacion,
         confianza: null,
-        modelo: MODELO,
+        modelo: "Clasificación por umbrales",
         entradas: {
             ph: lectura.ph,
             turbidez: lectura.turbidez,

@@ -54,10 +54,11 @@ const esAdmin = () => sesion?.rol === "admin";
 let tanques = [];
 let lecturas = [];
 let alertas = [];
+let alertaVisible = null;
 // Atajo para obtener elementos del HTML por su ID.
 const $ = (id) => document.getElementById(id);
 // Convierte una fecha ISO del backend al formato local usado en la interfaz.
-const formatearFecha = (iso) => new Date(iso).toLocaleString("es-CO", { dateStyle: "medium", timeStyle: "short" });
+const formatearFecha = (iso) => new Date(iso).toLocaleString("es-CO", { dateStyle: "medium", timeStyle: "short", timeZone: "America/Bogota" });
 
 function recuperarSesion() {
   const sesionGuardada = sessionStorage.getItem(CLAVE_SESION);
@@ -172,6 +173,11 @@ async function cargarTanques() {
 async function cargarLecturas() {
   const consulta = CONFIG.usarDatosDemo ? "" : "?limite=10000";
   lecturas = CONFIG.usarDatosDemo ? generarLecturasDemo() : await llamarApi(CONFIG.endpoints.lecturas + consulta);
+  const presentes = new Set(lecturas.map(l => l.nodoId));
+  const faltantes = tanques.filter(t => !presentes.has(t.nodoId));
+  const adicionales = await Promise.all(faltantes.map(t =>
+    llamarApi(CONFIG.endpoints.lecturas + "/ultima?nodoId=" + encodeURIComponent(t.nodoId))));
+  lecturas.push(...adicionales.map(r => r.lectura).filter(Boolean));
   lecturas.sort((lecturaA, lecturaB) => new Date(lecturaA.fecha) - new Date(lecturaB.fecha));
 }
 
@@ -186,7 +192,13 @@ async function cargarReporteIA(nodoId, ultima) {
 
 // Carga alertas desde la API o las construye con las lecturas de demostración.
 async function cargarAlertas() {
+  const anteriores = new Map(alertas.map(a => [a.id, a]));
   alertas = CONFIG.usarDatosDemo ? generarAlertasDemo() : await llamarApi(CONFIG.endpoints.alertas);
+  for (const a of alertas) {
+    const previa = anteriores.get(a.id);
+    if (previa?.leida) a.leida = true;
+    if (previa?.resueltaManual) { a.resueltaManual = true; a.severidad = "resuelta"; }
+  }
   /* Forma de Alerta: { id, severidad: "critica"|"advertencia"|"resuelta", titulo, mensaje, fecha, nodoId, leida } */
 }
 
@@ -200,6 +212,7 @@ function generarAlertasDemo() {
       if (estado === "ok" || resultado.length >= 14) return;
       const antigua = Date.now() - new Date(lectura.fecha) > 36 * 3600000;
       resultado.push({
+        variable, lectura,
         id: `${lectura.nodoId}-${variable}-${lectura.fecha}`,
         severidad: antigua ? "resuelta" : estado === "fuera" ? "critica" : "advertencia",
         titulo: `${UMBRALES[variable].nombre} ${estado === "fuera" ? "fuera de norma" : "cerca del límite"} - ${nombreTanque(lectura.nodoId)}`,
@@ -228,19 +241,38 @@ function estadoParametro(variable, valor) {
 
 // Devuelve el texto del rango de referencia configurado para la medición.
 function descripcionRango(configuracionVariable) {
-  if (configuracionVariable.min !== undefined && configuracionVariable.max !== undefined) return `Rango seguro: ${configuracionVariable.min} – ${configuracionVariable.max} ${configuracionVariable.unidad}`;
-  return `Límite: menor a ${configuracionVariable.max} ${configuracionVariable.unidad}`;
+  if (configuracionVariable.min !== undefined && configuracionVariable.max !== undefined) return `Referencia: ${configuracionVariable.min} – ${configuracionVariable.max} ${configuracionVariable.unidad}`;
+  return `Máximo: ${configuracionVariable.max} ${configuracionVariable.unidad}`;
 }
 
 /* ============================ NAVEGACIÓN ============================ */
 
 // Muestra una sola vista y oculta las demás
-function mostrarVista(idVista) {
-  document.querySelector(".barra_lateral").classList.remove("abierta");
+function mostrarVista(idVista, alerta = null) {
+  if (alertaVisible && idVista !== "vista_dashboard") {
+    alertaVisible = null;
+    vincularChat();
+    $("etiqueta_fecha").textContent = "Última lectura";
+    const fecha = ultimaLectura(nodoActual())?.fecha;
+    $("fecha_ultima_lectura").textContent = fecha ? formatearFecha(fecha) : "Sin registros";
+    $("fecha_ultima_lectura").dateTime = fecha || "";
+  }
+  document.querySelector(".menu_movil[open]")?.close();
   document.querySelectorAll("#aplicacion .vista").forEach((vista) => (vista.hidden = vista.id !== idVista));
   document.querySelectorAll("#menu_principal button").forEach((boton) => boton.classList.toggle("activa", boton.dataset.vista === idVista));
   if (idVista === "vista_tendencias") actualizarTendencias();
-  if (idVista === "vista_dashboard") dibujarGraficaPrincipal();
+  if (idVista === "vista_lecturas") { renderEstadoNodos(); filtrarLecturas(); }
+  if (idVista === "vista_alertas") renderAlertas();
+  document.querySelectorAll("#menu_principal [data-vista]").forEach(b => {
+    if (b.dataset.vista === idVista) b.setAttribute("aria-current", "page");
+    else b.removeAttribute("aria-current");
+  });
+  if (idVista === "vista_dashboard") {
+    const actualizar = alerta || alertaVisible || $("contexto_alerta").hidden === false;
+    alertaVisible = alerta;
+    if (actualizar) actualizarDashboard();
+    else dibujarGraficaPrincipal();
+  }
   if (idVista === "vista_reportes" && esAdmin()) cargarReportes();
   if (idVista === "vista_predicciones") actualizarPrediccionesML();
 }
@@ -265,10 +297,95 @@ const correoValido = (correo) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(correo);
 // Lee el ID del tanque elegido en el selector de la barra superior.
 const nodoActual = () => $("selector_tanque").value;
 
-// Actualiza los componentes del dashboard usando la última lectura del tanque seleccionado.
+// La tarjeta, la gráfica y el análisis deben partir del mismo registro.
+function abrirAlerta(alerta) {
+  const lectura = alerta.lectura || lecturas.find(l => l.nodoId === alerta.nodoId && l.fecha === alerta.fecha);
+  const variable = alerta.variable || VARIABLES.find(v => alerta.id === alerta.nodoId + "-" + v + "-" + alerta.fecha);
+  if (!lectura || !VARIABLES.includes(variable) || lectura.nodoId !== alerta.nodoId || lectura.fecha !== alerta.fecha) {
+    window.alert("No se encontró la medición original de esta alerta. Actualiza el panel.");
+    return;
+  }
+  sincronizarTanque(lectura.nodoId);
+  seleccionarParametro(variable);
+  mostrarVista("vista_dashboard", { ...alerta, lectura, variable });
+  $("volver_actual").focus({ preventScroll: true });
+  window.scrollTo({ top: 0, behavior: "instant" });
+}
+
+
+// El selector superior y los filtros locales comparten la selección de tanque.
+function sincronizarTanque(id) {
+  for (const control of ["selector_tanque", "filtro_nodo", "filtro_nodo_ml"]) $(control).value = id;
+  sessionStorage.setItem("tanqueElegido", id);
+}
+
+function cambiarTanque(evento) {
+  const id = evento.target.value;
+  if (!id) {
+    // La comparación de todos los tanques se limita a la vista donde se solicita.
+    if (evento.target.id === "filtro_nodo_ml") actualizarPrediccionesML();
+    else { renderEstadoNodos(); filtrarLecturas(); }
+    return;
+  }
+  sincronizarTanque(id);
+  alertaVisible = null;
+  actualizarDashboard();
+  renderEstadoNodos();
+  filtrarLecturas();
+  renderAlertas();
+  if (!$("vista_tendencias").hidden) actualizarTendencias();
+  if (!$("vista_predicciones").hidden) actualizarPrediccionesML();
+  if (!$("vista_reportes").hidden && esAdmin()) cargarReportes();
+}
+
+function sincronizarPeriodo(horas) {
+  const periodo = Object.keys(PERIODOS_LECTURAS).find(k => PERIODOS_LECTURAS[k] === horas);
+  if (!periodo) return;
+  $("filtro_periodo").value = periodo;
+  $("grupo_fechas").hidden = true;
+  $("filtro_rango").value = String(horas / 24);
+  $("filtro_periodo_ml").value = String(horas);
+}
+
+function seleccionarParametro(variable) {
+  $("variable_grafica_principal").value = variable;
+  $("variable_tendencia").value = variable;
+  document.querySelectorAll(".ver_parametro").forEach(b => {
+    b.setAttribute("aria-pressed", String(b.dataset.variable === variable));
+  });
+}
+
+function vincularChat() {
+  const ref = alertaVisible;
+  const parametros = ref ? new URLSearchParams({
+    nodoId: ref.nodoId, fecha: ref.fecha, variable: ref.variable, lecturaId: ref.lectura.lecturaId || ""
+  }) : null;
+  document.querySelectorAll('a[href^="chat.html"]').forEach(a => {
+    a.href = parametros && a.classList.contains("ia_cta") ? "chat.html?" + parametros : "chat.html";
+  });
+}
+
 function actualizarDashboard() {
-  const ultima = ultimaLectura(nodoActual());
-  if (!ultima) return;
+  vincularChat();
+  sessionStorage.setItem("tanqueElegido", nodoActual());
+  const ultima = alertaVisible?.lectura || ultimaLectura(nodoActual());
+  $("contexto_alerta").hidden = !alertaVisible;
+  $("etiqueta_fecha").textContent = alertaVisible ? "Lectura de la alerta" : "Última lectura";
+  $("periodo_principal").textContent = alertaVisible ? "24 horas hasta la alerta" : "Últimas 24 horas";
+  if (alertaVisible) {
+    $("detalle_alerta").textContent = (alertaVisible.severidad === "resuelta" ? "Alerta resuelta · " : "Alerta · ") + UMBRALES[alertaVisible.variable].nombre + " · " + alertaVisible.mensaje + " · " + formatearFecha(ultima.fecha);
+  }
+  document.querySelector(".rejilla_dashboard").hidden = !ultima;
+  if (!ultima) {
+    $("fecha_ultima_lectura").textContent = "Sin registros";
+    $("fecha_ultima_lectura").removeAttribute("datetime");
+    $("clasificacion_general").textContent = "Sin datos";
+    delete $("clasificacion_general").dataset.clase;
+    $("tarjetas_metricas").textContent = tanques.length
+      ? "No hay lecturas completas para este tanque."
+      : "Aún no hay tanques registrados. Las mediciones aparecerán cuando llegue la primera lectura.";
+    return;
+  }
   $("fecha_ultima_lectura").textContent = formatearFecha(ultima.fecha);
   $("fecha_ultima_lectura").dateTime = ultima.fecha;
   renderTarjetasMetricas(ultima);
@@ -283,32 +400,43 @@ function actualizarDashboard() {
 function explicacionEstado(variable, valor, estado) {
   if (estado === "ok") return "";
   const c = UMBRALES[variable];
-  const fmt = (numero) => numero.toFixed(c.decimales);
-  if (estado === "fuera") {
-    if (c.min !== undefined && valor < c.min) return `Está por debajo del mínimo seguro (${c.min} ${c.unidad}).`;
-    return `Supera el máximo permitido (${c.max} ${c.unidad}).`;
-  }
-  if (c.max !== undefined && valor > c.max - c.margen) return `Se acerca al límite máximo (${fmt(c.max - c.margen)} – ${fmt(c.max)} ${c.unidad}).`;
-  return `Se acerca al límite mínimo (${fmt(c.min + c.margen)} – ${fmt(c.min)} ${c.unidad}).`;
+  const inferior = c.min !== undefined && valor < c.min + c.margen;
+  const limite = inferior ? c.min : c.max;
+  const distancia = Math.abs(limite - valor).toFixed(c.decimales);
+  const unidad = c.unidad ? " " + c.unidad : "";
+  const lado = inferior ? "mínimo" : "máximo";
+  if (valor === limite) return "En el " + lado + " configurado.";
+  if (estado === "fuera") return distancia + unidad + (inferior ? " por debajo del mínimo." : " por encima del máximo.");
+  return "A " + distancia + unidad + " del " + lado + ".";
 }
 
 // Construye las tarjetas de medición con su valor, unidad y estado respecto a los umbrales.
+function tonoEscala(variable, valor, estado) {
+  if (estado !== "fuera") return estado === "ok" ? "verde" : "ambar";
+  // Solo distingue visualmente la desviación, sin cambiar la clasificación.
+  const { min, max, margen } = UMBRALES[variable];
+  const exceso = valor > max ? valor - max : min - valor;
+  return exceso > margen + 1e-10 ? "rojo" : "naranja";
+}
+
 function renderTarjetasMetricas(ultima) {
   $("tarjetas_metricas").innerHTML = VARIABLES.map((variable) => {
     const configuracionVariable = UMBRALES[variable];
     const valor = ultima[variable];
     const estado = estadoParametro(variable, valor);
+    const [minimo, maximo] = configuracionVariable.escala;
+    const ancho = Math.max(0, Math.min(100, 100 * (valor - minimo) / (maximo - minimo)));
     const apoyo = variable === "temperatura" ? " (apoyo)" : "";
-    const etiquetaEstado = { ok: "Normal", alerta: "Cerca del límite", fuera: "Fuera de rango" }[estado];
+    const etiquetaEstado = { ok: "Normal", alerta: "Advertencia", fuera: "Fuera de rango" }[estado];
     const explicacion = explicacionEstado(variable, valor, estado);
-    const botonReportar = estado !== "ok" && !esAdmin()
+    const botonReportar = !alertaVisible && estado !== "ok" && !esAdmin()
       ? `<button type="button" class="enlace_reportar" data-variable="${variable}"><svg class="icono" aria-hidden="true"><use href="#i_alertas"/></svg>Reportar alteración</button>`
       : "";
-    return `<article class="tarjeta_metrica" data-estado="${estado}">
-      <h3>${configuracionVariable.nombre}${apoyo}</h3>
+    return `<article class="tarjeta_metrica" data-seleccionada="${alertaVisible?.variable === variable}" data-estado="${estado}">
+      <h3><button type="button" class="ver_parametro" data-variable="${variable}" aria-label="Graficar ${configuracionVariable.nombre}" aria-controls="grafica_principal" aria-pressed="${$("variable_grafica_principal").value === variable}">${configuracionVariable.nombre}${apoyo}</button></h3>
       <output>${valor.toFixed(configuracionVariable.decimales)} <small>${configuracionVariable.unidad}</small></output>
-      <meter min="${configuracionVariable.escala[0]}" max="${configuracionVariable.escala[1]}" low="${configuracionVariable.min ?? configuracionVariable.escala[0]}" high="${configuracionVariable.max}" optimum="${configuracionVariable.min !== undefined ? (configuracionVariable.min + configuracionVariable.max) / 2 : configuracionVariable.escala[0]}" value="${valor}"></meter>
-      <p class="badge_estado" data-clase="${estado === "ok" ? "buena" : estado === "alerta" ? "riesgo" : "no_apta"}">${etiquetaEstado}</p>
+      <div class="escala_parametro" data-tono="${tonoEscala(variable, valor, estado)}" aria-hidden="true"><span style="width:${ancho}%"></span></div>
+      <p class="badge_estado">${etiquetaEstado}</p>
       ${explicacion ? `<p class="explicacion_estado">${explicacion}</p>` : ""}
       <small>${descripcionRango(configuracionVariable)}</small>
       ${botonReportar}
@@ -328,8 +456,8 @@ function renderEstadoRed(ultima) {
   const minutos = (Date.now() - new Date(ultima.fecha)) / 60000;
   const conectado = minutos <= CONFIG.minutosSinSenalParaDesconexion;
   const indicador = $("indicador_red");
-  indicador.dataset.conectado = conectado ? "si" : "no";
-  indicador.textContent = conectado ? "En línea" : "Sin señal reciente";
+  indicador.dataset.conectado = alertaVisible ? "historico" : conectado ? "si" : "no";
+  indicador.textContent = alertaVisible ? "Registro histórico" : conectado ? "Lectura reciente" : "Sin señal reciente";
   $("red_nodo").textContent = ultima.nodoId;
   $("red_rssi").textContent = `${ultima.rssi} dBm`;
   $("red_snr").textContent = `${ultima.snr} dB`;
@@ -341,8 +469,24 @@ function renderEstadoRed(ultima) {
 async function renderReporteIA(ultima) {
   const bloque = $("ia_bloque_recomendaciones");
   const lista = $("ia_recomendaciones");
+  $("reporte_ia").querySelector(".ia_insignia").textContent = alertaVisible ? "Alerta" : "Última lectura";
+  $("reporte_ia").querySelector(".ia_cta").textContent = alertaVisible ? "Preguntar por esta alerta" : "Conversar con HelioWater";
+  if (alertaVisible) {
+    const variable = alertaVisible.variable;
+    const valor = ultima[variable];
+    $("ia_explicacion").textContent = UMBRALES[variable].nombre + " · " + alertaVisible.mensaje + ". " +
+      explicacionEstado(variable, valor, estadoParametro(variable, valor));
+    $("ia_origen").textContent = "Análisis por umbrales del " + formatearFecha(ultima.fecha);
+    bloque.hidden = true;
+    lista.replaceChildren();
+    return;
+  }
   try {
+    $("ia_explicacion").textContent = "Analizando la última lectura…";
+    $("ia_origen").textContent = "";
+    bloque.hidden = true;
     const reporte = await cargarReporteIA(ultima.nodoId, ultima);
+    if (alertaVisible || ultima.nodoId !== nodoActual() || ultima.fecha !== ultimaLectura(nodoActual())?.fecha) return;
     $("ia_explicacion").textContent = reporte.explicacion;
 
     const recomendaciones = Array.isArray(reporte.recomendaciones) ? reporte.recomendaciones.filter(Boolean) : [];
@@ -352,8 +496,9 @@ async function renderReporteIA(ultima) {
       return elemento;
     }));
     bloque.hidden = recomendaciones.length === 0;
-    $("ia_origen").textContent = `Basado en pH ${ultima.ph.toFixed(1)} y turbidez ${ultima.turbidez.toFixed(1)} NTU.`;
+    $("ia_origen").textContent = `${reporte.fuente === "openrouter" ? "DeepSeek V4.1 Flash" : "Análisis local"} · pH ${ultima.ph.toFixed(2)} y turbidez ${ultima.turbidez.toFixed(2)} NTU.`;
   } catch {
+    if (alertaVisible || ultima.nodoId !== nodoActual() || ultima.fecha !== ultimaLectura(nodoActual())?.fecha) return;
     // Mensaje de contingencia si la IA no responde
     $("ia_explicacion").textContent = "Explicación temporalmente no disponible. Guíate por la categoría de calidad y los valores del Dashboard.";
     lista.replaceChildren();
@@ -363,9 +508,23 @@ async function renderReporteIA(ultima) {
 }
 
 function dibujarGraficaPrincipal() {
-  const desde = Date.now() - 24 * 3600000;
-  const datos = lecturasDelNodo(nodoActual()).filter((lectura) => new Date(lectura.fecha) >= desde);
+  const referencia = alertaVisible?.lectura ?? ultimaLectura(nodoActual());
+  const hasta = referencia ? Date.parse(referencia.fecha) : Date.now();
+  const sinDatosRecientes = !alertaVisible && Date.now() - hasta > 86400000;
+  $("periodo_principal").textContent = alertaVisible ? "24 horas hasta la alerta" :
+    sinDatosRecientes ? "24 horas hasta la última lectura" : "Últimas 24 horas";
+  const desde = hasta - 24 * 3600000;
+  const datos = lecturasDelNodo(nodoActual()).filter(l => {
+    const fecha = Date.parse(l.fecha);
+    return fecha >= desde && (alertaVisible ? fecha < hasta : fecha <= hasta);
+  });
+  if (alertaVisible) datos.push(alertaVisible.lectura);
   const variable = $("variable_grafica_principal").value;
+  const c = UMBRALES[variable];
+  const etiqueta = referencia ? [c.nombre, referencia[variable].toFixed(c.decimales), c.unidad].filter(Boolean).join(" ") +
+    " · " + formatearFecha(referencia.fecha) : "Sin registros";
+  $("punto_principal").textContent = etiqueta;
+  $("grafica_principal").setAttribute("aria-label", nombreTanque(nodoActual()) + " · " + etiqueta);
   DashboardCharts.dibujar($("grafica_principal"), datos, variable, UMBRALES[variable]);
 }
 
@@ -375,6 +534,7 @@ function actualizarTendencias() {
   const desde = Date.now() - Number(rango) * 24 * 3600000;
   const datos = lecturasDelNodo(nodoActual()).filter((lectura) => new Date(lectura.fecha) >= desde);
   $("mensaje_sin_datos").hidden = datos.length > 0;
+  $("grafica_tendencia").hidden = !datos.length;
   if (!datos.length) { $("resumen_tendencia").innerHTML = ""; return; }
   DashboardCharts.dibujar($("grafica_tendencia"), datos, variable, UMBRALES[variable]);
   const valores = datos.map((lectura) => lectura[variable]);
@@ -412,7 +572,9 @@ async function cargarPredicciones({ horas, nodoId } = {}) {
 
 // Muestra solo la salida del modelo Random Forest filtrada por periodo y nodo:
 // la clase predicha más reciente por tanque y la distribución dentro del periodo.
+let solicitudML = 0;
 async function actualizarPrediccionesML() {
+  const solicitud = ++solicitudML;
   const contenedor = $("predicciones_ml");
   if (!contenedor) return;
   const horas = Number($("filtro_periodo_ml")?.value) || 168;
@@ -420,6 +582,7 @@ async function actualizarPrediccionesML() {
   contenedor.innerHTML = `<p class="nota_vista">Consultando predicciones del modelo…</p>`;
   try {
     const predicciones = await cargarPredicciones({ horas, nodoId });
+    if (solicitud !== solicitudML) return;
     if (!predicciones.length) {
       contenedor.innerHTML = `<p class="nota_vista">No hay predicciones registradas para el periodo seleccionado.</p>`;
       return;
@@ -433,7 +596,7 @@ async function actualizarPrediccionesML() {
       const total = Math.max(delNodo.length, 1);
       const entradas = ultima.entradas || {};
       const valores = entradas.ph !== undefined && entradas.ph !== null
-        ? `pH ${Number(entradas.ph).toFixed(1)} · Turbidez ${Number(entradas.turbidez).toFixed(1)} NTU · Conductividad ${Number(entradas.conductividad).toFixed(0)} µS/cm`
+        ? `pH ${Number(entradas.ph).toFixed(2)} · Turbidez ${Number(entradas.turbidez).toFixed(2)} NTU · Conductividad ${Number(entradas.conductividad).toFixed(0)} µS/cm`
         : "Entradas no disponibles";
       const distribucion = clases.map((clase) => {
         const cantidad = delNodo.filter((prediccion) => prediccion.clase === clase).length;
@@ -445,7 +608,7 @@ async function actualizarPrediccionesML() {
         </div>`;
       }).join("");
       const confianza = ultima.confianza !== null && ultima.confianza !== undefined
-        ? ` · confianza ${Math.round(ultima.confianza * 100)}%` : "";
+        ? ` · ${Math.round(ultima.confianza * 100)}% de votos del bosque` : "";
       return `<article class="panel prediccion_card">
         <header class="prediccion_encabezado">
           <h3>${nombreTanque(id)}</h3>
@@ -460,7 +623,8 @@ async function actualizarPrediccionesML() {
       </article>`;
     }).join("") || `<p class="nota_vista">No hay predicciones registradas para el periodo seleccionado.</p>`;
   } catch (error) {
-    contenedor.innerHTML = `<p class="nota_vista mensaje_error">${error.message}</p>`;
+    if (solicitud !== solicitudML) return;
+    contenedor.textContent = "No se pudieron consultar las predicciones.";
   }
 }
 
@@ -468,7 +632,8 @@ async function actualizarPrediccionesML() {
 
 // Muestra el nivel de batería y la fecha de la última señal de cada tanque.
 function renderEstadoNodos() {
-  $("estado_nodos").innerHTML = tanques.map((tanque) => {
+  const nodo = $("filtro_nodo").value;
+  $("estado_nodos").innerHTML = tanques.filter(t => !nodo || t.nodoId === nodo).map((tanque) => {
     const ultima = ultimaLectura(tanque.nodoId);
     if (!ultima) return "";
     return `<article class="panel"><h3>${tanque.nombre}</h3>
@@ -489,12 +654,16 @@ function filtrarLecturas(evento) {
   if (periodo === "personalizado") {
     const desde = $("filtro_desde").value;
     const hasta = $("filtro_hasta").value;
-    if (desde && hasta && desde > hasta) return ($("error_filtros").value = "La fecha inicial no puede ser posterior a la final.");
+    if (desde && hasta && desde > hasta) {
+      renderTablaLecturas([]);
+      $("error_filtros").value = "La fecha inicial no puede ser posterior a la final.";
+      return;
+    }
     $("error_filtros").value = "";
     const filtradas = lecturas.filter((lectura) =>
       (!nodo || lectura.nodoId === nodo) &&
-      (!desde || new Date(lectura.fecha) >= new Date(desde + "T00:00:00")) &&
-      (!hasta || new Date(lectura.fecha) <= new Date(hasta + "T23:59:59")));
+      (!desde || new Date(lectura.fecha) >= new Date(desde + "T00:00:00-05:00")) &&
+      (!hasta || new Date(lectura.fecha) <= new Date(hasta + "T23:59:59.999-05:00")));
     renderTablaLecturas(filtradas.reverse());
     return;
   }
@@ -511,7 +680,9 @@ let lecturasMostradas = [];
 // Guarda y presenta las lecturas filtradas; conserva un máximo de 150 filas visibles.
 function renderTablaLecturas(datos) {
   lecturasMostradas = datos;
-  const celda = (lectura, variable) => `<td class="${estadoParametro(variable, lectura[variable]) === "fuera" ? "fuera" : ""}">${lectura[variable].toFixed(UMBRALES[variable].decimales)}</td>`;
+  $("boton_exportar").disabled = !datos.length || !esAdmin();
+  $("resumen_lecturas").textContent = datos.length > 150 ? "Mostrando las 150 más recientes de " + datos.length + " lecturas" : datos.length + (datos.length === 1 ? " lectura" : " lecturas");
+  const celda = (lectura, variable) => `<td data-estado="${estadoParametro(variable, lectura[variable])}">${lectura[variable].toFixed(UMBRALES[variable].decimales)}</td>`;
   $("cuerpo_tabla_lecturas").innerHTML = datos.slice(0, 150).map((lectura) => `<tr>
     <td><time datetime="${lectura.fecha}">${formatearFecha(lectura.fecha)}</time></td><td>${nombreTanque(lectura.nodoId)}</td>
     ${celda(lectura, "ph")}${celda(lectura, "turbidez")}${celda(lectura, "conductividad")}${celda(lectura, "temperatura")}
@@ -520,18 +691,35 @@ function renderTablaLecturas(datos) {
 }
 
 // Descarga como CSV las lecturas que quedaron visibles tras aplicar los filtros.
-function exportarCSV() {
-  const filas = lecturasMostradas.map((lectura) => [lectura.fecha, lectura.nodoId, lectura.ph.toFixed(2), lectura.turbidez.toFixed(2), lectura.conductividad.toFixed(0), lectura.temperatura.toFixed(1), lectura.clasificacion].join(","));
-  const csv = ["Fecha,Nodo,pH,Turbidez (NTU),Conductividad (uS/cm),Temperatura (C),Clasificacion", ...filas].join("\n");
-  const enlace = document.createElement("a");
-  enlace.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
-  enlace.download = "lecturas.csv";
-  enlace.click();
+async function exportarCSV() {
+  if (!esAdmin() || !lecturasMostradas.length) return;
+  const params = new URLSearchParams({
+    desde: lecturasMostradas.at(-1).fecha,
+    hasta: lecturasMostradas[0].fecha,
+    nodoId: $("filtro_nodo").value
+  });
+  $("boton_exportar").disabled = true;
+  try {
+    const respuesta = await fetch(CONFIG.apiBase + "/lecturas/exportar?" + params, {
+      headers: { Authorization: "Bearer " + sesion.token }
+    });
+    if (!respuesta.ok) throw new Error("No se pudo autorizar la exportación.");
+    const enlace = document.createElement("a");
+    enlace.href = URL.createObjectURL(await respuesta.blob());
+    enlace.download = "lecturas.csv";
+    enlace.click();
+    setTimeout(() => URL.revokeObjectURL(enlace.href), 1000);
+  } catch (error) {
+    $("error_filtros").value = error.message;
+  } finally {
+    $("boton_exportar").disabled = !lecturasMostradas.length || !esAdmin();
+  }
 }
 
 /* ============================ ALERTAS ============================ */
 
 let severidadActiva = "todas";
+const alertasDelTanque = () => alertas.filter(a => a.nodoId === nodoActual());
 
 // Actualiza el filtro de severidad seleccionado y vuelve a dibujar la lista de alertas.
 function filtrarAlertas(severidad) {
@@ -543,18 +731,19 @@ function filtrarAlertas(severidad) {
 // Renderiza las alertas que coinciden con la severidad activa y actualiza el contador.
 function renderAlertas() {
   const etiquetas = { critica: "Crítica", advertencia: "Advertencia", resuelta: "Resuelta" };
-  const visibles = alertas.filter((a) => severidadActiva === "todas" || a.severidad === severidadActiva);
+  const visibles = alertasDelTanque().filter((a) => severidadActiva === "todas" || a.severidad === severidadActiva);
   $("lista_alertas").innerHTML = visibles.map((a) => `
     <article class="alerta" data-severidad="${a.severidad}" data-leida="${a.leida ? "si" : "no"}">
-      <header><h3>${a.titulo}</h3><p>${a.mensaje}</p></header>
+      <header><h3>${a.titulo}</h3><p>${a.mensaje} · Calidad en esa fecha: ${textoCalidad(a.lectura)}</p></header>
       <div><span class="insignia">${etiquetas[a.severidad]}</span> <time datetime="${a.fecha}">${formatearFecha(a.fecha)}</time></div>
       <footer>
         ${a.leida ? "" : `<button type="button" class="boton_secundario" data-accion="leer" data-id="${a.id}">Marcar como leída</button>`}
         ${a.severidad === "resuelta" ? "" : `<button type="button" class="boton_secundario" data-accion="resolver" data-id="${a.id}">Marcar como resuelta</button>`}
-        <button type="button" class="boton_principal" data-accion="ver" data-id="${a.id}">Ver en dashboard</button>
+        <button type="button" class="enlace_secundario" data-accion="ver" data-id="${a.id}">Ver en dashboard</button>
       </footer>
     </article>`).join("") || "<p>No hay alertas activas en este momento.</p>";
   actualizarContadorAlertas();
+  if (!$("panel_notificaciones").hidden) renderNotificaciones();
 }
 
 // Procesa las acciones de una alerta: marcarla leída, resolverla o abrir su tanque en el dashboard.
@@ -562,16 +751,17 @@ function accionAlerta(evento) {
   const boton = evento.target.closest("button[data-accion]");
   if (!boton) return;
   const alerta = alertas.find((a) => a.id === boton.dataset.id);
+  if (!alerta) return;
   if (boton.dataset.accion === "leer") alerta.leida = true;
-  if (boton.dataset.accion === "resolver") { alerta.severidad = "resuelta"; alerta.leida = true; }
-  if (boton.dataset.accion === "ver") { $("selector_tanque").value = alerta.nodoId; actualizarDashboard(); mostrarVista("vista_dashboard"); }
+  if (boton.dataset.accion === "resolver") { alerta.resueltaManual = true; alerta.severidad = "resuelta"; alerta.leida = true; }
+  if (boton.dataset.accion === "ver") { alerta.leida = true; abrirAlerta(alerta); }
   renderAlertas();   // Si usas el backend, aquí también se enviaría un PATCH a /alertas/:id
 }
 
 // Actualiza los contadores de alertas pendientes y la insignia de notificaciones.
 function actualizarContadorAlertas() {
-  const sinLeer = alertas.filter((a) => !a.leida && a.severidad !== "resuelta").length;
-  $("contador_alertas").textContent = sinLeer;
+  const sinLeer = alertasDelTanque().filter((a) => !a.leida && a.severidad !== "resuelta").length;
+  $("contador_alertas").textContent = alertasDelTanque().filter(a => a.severidad !== "resuelta").length;
   const insignia = $("insignia_notificaciones");
   insignia.textContent = sinLeer > 99 ? "99+" : sinLeer;
   insignia.hidden = sinLeer === 0;
@@ -588,28 +778,43 @@ function alternarNotificaciones() {
   const panel = $("panel_notificaciones");
   if (!panel) return;
   panel.hidden = !panel.hidden;
+  $("boton_notificaciones").setAttribute("aria-expanded", String(!panel.hidden));
   if (!panel.hidden) renderNotificaciones();
 }
 
 function cerrarNotificaciones() {
   const panel = $("panel_notificaciones");
   if (panel) panel.hidden = true;
+  $("boton_notificaciones")?.setAttribute("aria-expanded", "false");
 }
 
 // Dibuja las alertas más recientes dentro del panel desplegable.
+function textoCalidad(lectura) {
+  const estado = lectura?.clasificacion;
+  return Object.hasOwn(CLASES, estado) ? '<span class="calidad_texto" data-clase="' + CLASES[estado] + '">' + estado + '</span>' : 'Sin datos';
+}
+
 function renderNotificaciones() {
+  $("estado_campana").replaceChildren(...tanques.filter(t => t.nodoId === nodoActual()).map(t => {
+    const fila = document.createElement("div");
+    const nombre = document.createElement("span");
+    nombre.textContent = t.nombre;
+    const valor = document.createElement("span");
+    valor.innerHTML = textoCalidad(ultimaLectura(t.nodoId));
+    fila.append(nombre, valor);
+    return fila;
+  }));
   const lista = $("lista_notificaciones");
   if (!lista) return;
-  const recientes = [...alertas]
+  const recientes = alertasDelTanque()
     .sort((a, b) => new Date(b.fecha) - new Date(a.fecha))
     .slice(0, 8);
 
   lista.innerHTML = recientes.map((a) => `
     <li>
       <button type="button" class="notificacion_item" data-id="${a.id}">
-        <span class="punto_severidad" data-severidad="${a.severidad}"></span>
         <span class="notificacion_texto">
-          <strong>${a.titulo}</strong>
+          <strong><span data-nivel="${a.severidad}">${a.severidad === "resuelta" ? "Resuelta" : a.severidad === "critica" ? "Crítica" : "Advertencia"}</span> · ${a.titulo}</strong><small>Calidad en esa fecha: ${textoCalidad(a.lectura)}</small>
           <small>${a.mensaje} · ${formatearFecha(a.fecha)}</small>
         </span>
       </button>
@@ -628,14 +833,12 @@ function accionNotificacion(evento) {
     renderAlertas();
   }
   if (boton.dataset.accion === "ver" || !boton.dataset.accion) {
-    $("selector_tanque").value = alerta.nodoId;
-    actualizarDashboard();
-    mostrarVista("vista_dashboard");
+    abrirAlerta(alerta);
   }
 }
 
 function marcarTodasLeidas() {
-  alertas.forEach((a) => { a.leida = true; });
+  alertasDelTanque().forEach((a) => { a.leida = true; });
   renderAlertas();
   renderNotificaciones();
 }
@@ -648,8 +851,13 @@ const ETIQUETAS_REPORTE = { pendiente: "Pendiente", en_revision: "En revisión",
 async function cargarReportes() {
   const lista = $("lista_reportes");
   if (!lista) return;
+  const nodo = nodoActual();
+  lista.textContent = "Consultando reportes…";
+  $("contador_reportes").textContent = "—";
   try {
-    const reportes = await llamarApi(CONFIG.endpoints.reportes);
+    const todos = await llamarApi(CONFIG.endpoints.reportes);
+    if (nodo !== nodoActual()) return;
+    const reportes = todos.filter(r => !r.nodoId || r.nodoId === nodo);
     $("contador_reportes").textContent = reportes.filter((r) => r.estado !== "resuelto").length;
     lista.innerHTML = reportes.map((r) => `
       <article class="alerta reporte_item" data-estado="${r.estado}">
@@ -670,7 +878,7 @@ async function cargarReportes() {
         </footer>
       </article>`).join("") || "<p>No hay reportes de la comunidad todavía.</p>";
   } catch (error) {
-    lista.innerHTML = `<p>${error.message}</p>`;
+    if (nodo === nodoActual()) lista.textContent = error.message;
   }
 }
 
@@ -751,7 +959,7 @@ function resumenEstadoPublico(tanques) {
   const buenas = tanques.filter((t) => t.clasificacion === "Buena" || t.clasificacion === "Aceptable").length;
   const conDatos = tanques.filter((t) => t.fecha).length;
   return conDatos
-    ? `${buenas} de ${tanques.length} tanques en buen estado · ${conDatos} reportando datos.`
+    ? `${buenas} de ${tanques.length} tanques en buen estado · ${conDatos} con lecturas.`
     : "Los sensores aún no han enviado lecturas.";
 }
 
@@ -790,8 +998,8 @@ function dibujarGraficaPublica() {
       labels: etiquetas,
       datasets: [{
         data: serie.map((punto) => punto.v),
-        borderColor: "#1d6fd1",
-        backgroundColor: "rgba(29,111,209,.1)",
+        borderColor: "#155e99",
+        backgroundColor: "rgba(21,94,153,.1)",
         fill: true,
         tension: .3,
         pointRadius: 0
@@ -801,23 +1009,10 @@ function dibujarGraficaPublica() {
       responsive: true,
       plugins: { legend: { display: false } },
       scales: {
-        x: { ticks: { maxTicksLimit: 8, color: "#47617e" }, grid: { color: "rgba(13,58,102,.08)" } },
-        y: { ticks: { color: "#47617e" }, grid: { color: "rgba(13,58,102,.08)" } }
+        x: { ticks: { maxTicksLimit: 8, color: "#415b60" }, grid: { color: "rgba(21,56,59,.08)" } },
+        y: { ticks: { color: "#415b60" }, grid: { color: "rgba(21,56,59,.08)" } }
       }
     }
-  });
-}
-
-// Tilt 3D sutil que sigue el puntero en las tarjetas de la página de inicio.
-function iniciarTilt3D() {
-  document.querySelectorAll(".tarjeta_publica, .tarjeta_flotante").forEach((tarjeta) => {
-    tarjeta.addEventListener("pointermove", (evento) => {
-      const caja = tarjeta.getBoundingClientRect();
-      const x = (evento.clientX - caja.left) / caja.width - 0.5;
-      const y = (evento.clientY - caja.top) / caja.height - 0.5;
-      tarjeta.style.transform = `perspective(800px) rotateY(${x * 8}deg) rotateX(${-y * 8}deg) translateY(-4px)`;
-    });
-    tarjeta.addEventListener("pointerleave", () => { tarjeta.style.transform = ""; });
   });
 }
 
@@ -833,7 +1028,7 @@ async function iniciarEstadoPublico() {
     dibujarGraficaPublica();
     $("estado_publico_resumen").textContent = resumenEstadoPublico(estadoPublicoActual.tanques || []);
     $("variable_publica")?.addEventListener("change", dibujarGraficaPublica);
-    iniciarTilt3D();
+
   } catch {
     contenedor.innerHTML = `<article class="tarjeta_publica tarjeta_publica_cargando"><p>No se pudo consultar el estado del agua. Intenta de nuevo más tarde.</p></article>`;
     $("estado_publico_resumen").textContent = "Servicio no disponible";
@@ -844,13 +1039,18 @@ async function iniciarEstadoPublico() {
 
 // Rellena los selectores de tanque y medición con las opciones disponibles.
 function llenarSelectores() {
-  const opcionesNodos = tanques.map((tanque) => `<option value="${tanque.nodoId}">${tanque.nombre}</option>`).join("");
-  $("selector_tanque").innerHTML = opcionesNodos;
-  $("filtro_nodo").innerHTML = `<option value="">Todos los nodos</option>${opcionesNodos}`;
-  $("filtro_nodo_ml") && ($("filtro_nodo_ml").innerHTML = `<option value="">Todos los nodos</option>${opcionesNodos}`);
+  const opcionesNodos = tanques.map(t => new Option(t.nombre, t.nodoId).outerHTML).join("");
+  $("selector_tanque").replaceChildren(...tanques.map(t => new Option(t.nombre, t.nodoId)));
+  $("selector_tanque").disabled = !tanques.length;
+  if (!tanques.length) $("selector_tanque").add(new Option("Sin tanques", ""));
+  const elegido = sessionStorage.getItem("tanqueElegido");
+  if (tanques.some(t => t.nodoId === elegido)) $("selector_tanque").value = elegido;
+  $("filtro_nodo").innerHTML = `<option value="">Todos los tanques</option>${opcionesNodos}`;
+  $("filtro_nodo_ml") && ($("filtro_nodo_ml").innerHTML = `<option value="">Todos los tanques</option>${opcionesNodos}`);
   const opcionesVariables = VARIABLES.map((variable) => `<option value="${variable}">${UMBRALES[variable].nombre}</option>`).join("");
   $("variable_grafica_principal").innerHTML = opcionesVariables;
   $("variable_tendencia").innerHTML = opcionesVariables;
+  sincronizarTanque(nodoActual());
 }
 
 // Carga los datos iniciales y actualiza los componentes de todas las secciones.
@@ -900,16 +1100,37 @@ function conectarEventos() {
   $("boton_notificaciones")?.addEventListener("click", (evento) => { evento.stopPropagation(); alternarNotificaciones(); });
   $("lista_notificaciones")?.addEventListener("click", accionNotificacion);
   $("boton_marcar_todas")?.addEventListener("click", marcarTodasLeidas);
-  $("ver_todas_notificaciones")?.addEventListener("click", cerrarNotificaciones);
+  $("ver_todas_notificaciones")?.addEventListener("click", () => {
+    cerrarNotificaciones();
+    filtrarAlertas("todas");
+    mostrarVista("vista_alertas");
+  });
   document.addEventListener("click", (evento) => {
     if (!evento.target.closest(".notificaciones")) cerrarNotificaciones();
   });
   document.addEventListener("keydown", (evento) => { if (evento.key === "Escape") cerrarNotificaciones(); });
 
-  $("selector_tanque").addEventListener("change", () => { actualizarDashboard(); actualizarTendencias(); });
-  $("variable_grafica_principal").addEventListener("change", dibujarGraficaPrincipal);
+  $("volver_actual").addEventListener("click", () => mostrarVista("vista_dashboard"));
+  for (const control of ["selector_tanque", "filtro_nodo", "filtro_nodo_ml"]) {
+    $(control).addEventListener("change", cambiarTanque);
+  }
+  $("variable_grafica_principal").addEventListener("change", evento => {
+    seleccionarParametro(evento.target.value);
+    dibujarGraficaPrincipal();
+  });
+  $("filtros_tendencias").addEventListener("change", evento => {
+    if (evento.target.id === "filtro_rango") sincronizarPeriodo(Number(evento.target.value) * 24);
+    seleccionarParametro($("variable_tendencia").value);
+    actualizarTendencias();
+  });
+  $("filtro_periodo_ml").addEventListener("change", evento => {
+    sincronizarPeriodo(Number(evento.target.value));
+    actualizarPrediccionesML();
+  });
+  for (const id of ["filtro_desde", "filtro_hasta"]) $(id).addEventListener("change", filtrarLecturas);
   $("filtro_periodo")?.addEventListener("change", () => {
     $("grupo_fechas").hidden = $("filtro_periodo").value !== "personalizado";
+    sincronizarPeriodo(PERIODOS_LECTURAS[$("filtro_periodo").value]);
     filtrarLecturas();
   });
   $("filtros_lecturas").addEventListener("submit", filtrarLecturas);
@@ -918,13 +1139,19 @@ function conectarEventos() {
   $("lista_alertas").addEventListener("click", accionAlerta);
   $("lista_reportes")?.addEventListener("change", cambiarEstadoReporte);
   $("tarjetas_metricas")?.addEventListener("click", (evento) => {
+    const grafica = evento.target.closest(".ver_parametro");
+    if (grafica) {
+      seleccionarParametro(grafica.dataset.variable);
+      dibujarGraficaPrincipal();
+      $("grafica_principal").scrollIntoView?.({ block: "nearest" });
+      return;
+    }
     const boton = evento.target.closest(".enlace_reportar");
     if (boton) abrirReporte(boton.dataset.variable);
   });
   $("modal_reporte_cerrar")?.addEventListener("click", cerrarReporte);
   $("modal_reporte")?.addEventListener("click", (evento) => { if (evento.target === evento.currentTarget) cerrarReporte(); });
   $("form_reporte")?.addEventListener("submit", enviarReporte);
-  $("boton_menu").addEventListener("click", () => document.querySelector(".barra_lateral").classList.toggle("abierta"));
   $("filtros_tendencias").addEventListener("submit", (evento) => { evento.preventDefault(); actualizarTendencias(); });
   $("filtros_predicciones")?.addEventListener("submit", (evento) => { evento.preventDefault(); actualizarPrediccionesML(); });
   iniciarAplicacion();
@@ -944,3 +1171,99 @@ if ($("aplicacion")) {
   aplicarDestinoEnlaces();
   iniciarEstadoPublico();
 }
+
+const referenciaDatos = document.querySelector(".ultima_medicion") || $("titulo_estado") || document.querySelector(".chat_pagina .chat_titulo");
+if (referenciaDatos) {
+  const origen = document.createElement("small");
+  origen.className = "fuente_datos";
+  origen.textContent = "Verificando fuente…";
+  referenciaDatos.append(origen);
+  llamarApi("/health").then(info => {
+    if ($("aplicacion") && sesion) {
+      // Actualiza al cambiar el intervalo del generador, también al volver a la pestaña.
+      const intervalo = info.modo === "simulacion" ? 900000 : 60000;
+      let periodo = Math.floor(Date.parse(info.fecha) / intervalo);
+      let enCurso = false;
+      const refrescar = async () => {
+        const ahora = Math.floor(Date.now() / intervalo);
+        if (document.hidden || enCurso || ahora === periodo) return;
+        enCurso = true;
+        try {
+          const anterior = ultimaLectura(nodoActual());
+          const antes = JSON.stringify(tanques);
+          await cargarTanques();
+          if (JSON.stringify(tanques) !== antes) {
+            const variable = $("variable_grafica_principal").value;
+            llenarSelectores();
+            seleccionarParametro(variable);
+            if (alertaVisible?.nodoId !== nodoActual()) alertaVisible = null;
+          }
+          await Promise.all([cargarLecturas(), cargarAlertas()]);
+          const reciente = ultimaLectura(nodoActual());
+          if (JSON.stringify(anterior) !== JSON.stringify(reciente) || alertaVisible) actualizarDashboard();
+          else if (reciente) renderEstadoRed(reciente);
+          if (!$("vista_tendencias").hidden) actualizarTendencias();
+          if (!$("vista_predicciones").hidden) actualizarPrediccionesML();
+          renderEstadoNodos();
+          filtrarLecturas();
+          renderAlertas();
+          periodo = ahora;
+        } catch (error) {
+          console.warn("No se pudo actualizar el panel", error);
+        } finally {
+          enCurso = false;
+        }
+      };
+      setInterval(refrescar, 15000);
+      window.addEventListener("pageshow", evento => {
+        const elegido = sessionStorage.getItem("tanqueElegido");
+        if (evento.persisted && elegido && elegido !== nodoActual() && tanques.some(t => t.nodoId === elegido)) {
+          $("selector_tanque").value = elegido;
+          $("selector_tanque").dispatchEvent(new Event("change"));
+        }
+        refrescar();
+      });
+      document.addEventListener("visibilitychange", refrescar);
+    }
+    if (info.modo === "simulacion") origen.textContent = "Datos sintéticos";
+    else origen.remove();
+  }).catch(() => { origen.textContent = "Fuente sin verificar"; });
+}
+
+// El mismo menú conserva sus controles y eventos en ambas disposiciones.
+function prepararNavegacion() {
+  const barra = document.querySelector(".barra_lateral");
+  const boton = document.querySelector("#boton_menu, .boton_menu");
+  if (!barra || !boton) return;
+  const movil = matchMedia("(max-width: 980px)");
+  const dialogo = document.createElement("dialog");
+  dialogo.className = "menu_movil";
+  dialogo.id = "menu_navegacion";
+  dialogo.setAttribute("aria-label", "Navegación principal");
+  const cerrar = document.createElement("button");
+  cerrar.type = "button";
+  cerrar.textContent = "Cerrar menú";
+  cerrar.className = "cerrar_menu";
+  cerrar.onclick = () => dialogo.close();
+  dialogo.append(cerrar);
+  barra.before(dialogo);
+  boton.setAttribute("aria-controls", dialogo.id);
+  boton.setAttribute("aria-haspopup", "dialog");
+  boton.onclick = () => {
+    dialogo.showModal();
+    boton.setAttribute("aria-expanded", "true");
+  };
+  dialogo.onclose = () => boton.setAttribute("aria-expanded", "false");
+  dialogo.onclick = evento => {
+    if (evento.target === dialogo && evento.clientX >= dialogo.getBoundingClientRect().right) dialogo.close();
+  };
+  function ajustar() {
+    dialogo.close();
+    boton.setAttribute("aria-expanded", "false");
+    if (movil.matches) dialogo.append(barra);
+    else dialogo.after(barra);
+  }
+  movil.addEventListener("change", ajustar);
+  ajustar();
+}
+prepararNavegacion();

@@ -35,6 +35,7 @@ function firmar(texto) {
 
 export function firmarToken(usuario) {
     const payload = Buffer.from(JSON.stringify({
+        temporal: process.env.DEMO_MODE === 'true',
         sub: String(usuario._id),
         nombre: usuario.nombre,
         email: usuario.email,
@@ -58,6 +59,7 @@ export function verificarToken(token) {
 
     try {
         const datos = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+        if (datos.temporal !== (process.env.DEMO_MODE === 'true')) return null;
         if (!datos.exp || datos.exp < Date.now()) return null;
         return datos;
     } catch {
@@ -65,7 +67,7 @@ export function verificarToken(token) {
     }
 }
 
-async function crearHashClave(clave) {
+export async function crearHashClave(clave) {
     const salt = randomBytes(16).toString('hex');
     const hash = await scrypt(clave, salt, 64);
     return { salt, hash: Buffer.from(hash).toString('hex') };
@@ -77,7 +79,7 @@ async function verificarClave(clave, salt, hash) {
     return calculado.length === guardado.length && timingSafeEqual(calculado, guardado);
 }
 
-function validarRegistro(datos) {
+export function validarRegistro(datos) {
     if (!datos || typeof datos !== 'object') return 'Datos inválidos.';
 
     for (const campo of ['usuario', 'nombre', 'email', 'telefono', 'vereda', 'password']) {
@@ -126,7 +128,10 @@ export async function requireAuth(request, reply) {
 export async function requireAdmin(request, reply) {
     await requireAuth(request, reply);
     if (reply.sent) return;
-    if (request.usuario?.rol !== 'admin') {
+    const vigente = process.env.DEMO_MODE === 'true' || (request.usuario?.rol === 'admin' &&
+        rolDe(await getDb().collection('usuarios').findOne(filtroIdDocumento(request.usuario.sub),
+            { projection: { rol: 1, email: 1 } })) === 'admin');
+    if (!vigente || request.usuario?.rol !== 'admin') {
         return reply.code(403).send({ status: 'error', message: 'Esta función requiere rol de administrador.' });
     }
 }
@@ -141,7 +146,7 @@ export async function prepararIndices() {
         await db.collection('lecturas').createIndex({ sensorId: 1, recibidoEn: 1 });
         await db.collection('reportes').createIndex({ creadoEn: -1 });
     } catch (error) {
-        console.warn('No se pudieron crear los índices de MongoDB:', error.message);
+        throw new Error('No fue posible asegurar los índices de MongoDB. Revisa permisos y duplicados.', { cause: error });
     }
 }
 
@@ -155,7 +160,7 @@ export async function authRoutes(fastify) {
         const demo = {
             _id: 'demo-user',
             usuario: 'demo',
-            nombre: 'Usuario de demostración',
+            nombre: 'Equipo de monitoreo',
             email: 'demo@watermldetect.com',
             telefono: '3001234567',
             vereda: 'San Pedro',
@@ -173,6 +178,9 @@ export async function authRoutes(fastify) {
         const datos = request.body;
         const email = datos.email.trim().toLowerCase();
         const usuario = datos.usuario.trim();
+        if (ADMIN_EMAIL && email === ADMIN_EMAIL) {
+            return reply.code(409).send({ status: 'error', message: 'El correo está reservado para administración.' });
+        }
 
         const existente = demoMode
             ? [...usuariosDemo.values()].find((item) => item.email === email || item.usuario === usuario)

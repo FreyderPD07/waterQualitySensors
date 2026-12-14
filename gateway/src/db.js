@@ -1,6 +1,6 @@
 import './env.js';
-import { MongoClient } from 'mongodb';
 import dns from 'node:dns';
+import { MongoClient } from 'mongodb';
 
 export const DB_NAME = process.env.MONGO_DB || 'Monitoreo_Agua';
 
@@ -11,11 +11,13 @@ export async function conectMongoDB() {
     const mongoUrl = process.env.MONGO_URL || process.env.MONGO_URI;
 
     if (!mongoUrl) {
-        throw new Error('MONGO_URL no está definida en gateway/.env');
+        throw new Error('Configura MONGO_URL en gateway/.env con la cadena de conexión de Atlas.');
     }
 
-    dns.setServers(['8.8.8.8', '1.1.1.1']);
-
+    // Configuración opcional del proceso para redes sin resolución SRV en Node.
+    if (mongoUrl.startsWith('mongodb+srv://') && process.env.MONGO_DNS_SERVERS) {
+        dns.setServers(process.env.MONGO_DNS_SERVERS.split(',').map(ip => ip.trim()));
+    }
     cliente = new MongoClient(mongoUrl, { serverSelectionTimeoutMS: 15000 });
     await cliente.connect();
     await cliente.db(DB_NAME).command({ ping: 1 });

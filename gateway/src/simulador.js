@@ -7,15 +7,18 @@ export const TANQUES_DEMO = [
 
 // Datos sintéticos reproducibles relativos al momento de la consulta; nunca se guardan en MongoDB.
 export function obtenerLecturasDemo({ nodoId, desde, hasta, limite = 2000 } = {}) {
-    const ahora = Date.now();
-    const ids = nodoId ? [String(nodoId)] : TANQUES_DEMO.map((tanque) => tanque.nodoId);
+    const intervalo = 15 * 60 * 1000;
+    const ahora = Math.floor(Date.now() / intervalo) * intervalo;
     const lecturas = [];
 
-    for (const [indice, id] of ids.entries()) {
-        for (let horasAtras = 7 * 24; horasAtras >= 0; horasAtras -= 3) {
-            const fechaMs = ahora - horasAtras * 60 * 60 * 1000;
-            const fase = (7 * 24 - horasAtras) / 5 + indice;
-            const eventoLluvia = indice === 0 && horasAtras <= 12 ? (13 - horasAtras) * 0.55 : 0;
+    for (const [indice, tanque] of TANQUES_DEMO.entries()) {
+        const id = tanque.nodoId;
+        if (nodoId && nodoId !== id) continue;
+        for (let horasAtras = 168; horasAtras >= 0; horasAtras -= 0.25) {
+            const fechaMs = ahora - horasAtras * 3600000;
+            const horas = fechaMs / 3600000;
+            const fase = horas / 5 + indice;
+            const eventoLluvia = indice === 0 ? Math.max(0, 1.5 + 4 * Math.sin(horas / 9)) : 0;
             const lectura = {
                 nodoId: id,
                 fecha: new Date(fechaMs).toISOString(),
@@ -23,7 +26,7 @@ export function obtenerLecturasDemo({ nodoId, desde, hasta, limite = 2000 } = {}
                 turbidez: +(1.3 + Math.abs(Math.sin(fase * 1.7)) * 0.8 + eventoLluvia).toFixed(2),
                 conductividad: Math.round(410 + Math.sin(fase * 0.7) * 45 + indice * 30),
                 temperatura: +(19 + Math.sin(fase * 0.45) * 2.2).toFixed(1),
-                bateria: Math.max(62, Math.round(96 - (7 * 24 - horasAtras) * 0.18 - indice * 13)),
+                bateria: Math.max(62, Math.round(82 + 5 * Math.cos(horas / 24) - indice * 13)),
                 rssi: -Math.round(91 + Math.abs(Math.sin(fase)) * 13),
                 snr: +(4 + Math.abs(Math.cos(fase)) * 5).toFixed(1)
             };

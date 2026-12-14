@@ -1,11 +1,32 @@
-// Los modelos locales (LM Studio) pueden tardar más de 25 s en responder.
+// Plazo total del chat, incluida la consulta de MongoDB.
 const TIEMPO_MAXIMO_CHAT_MS = 120000;
+// Debe coincidir con LIMITE_PREGUNTA del gateway.
+const LIMITE_PREGUNTA = 600;
 
-const MENSAJE_BIENVENIDA = "Hola, soy HelioWater. ¿Qué quieres saber del agua de hoy: pH, turbidez u otro parámetro?";
+const parametrosChat = new URLSearchParams(location.search);
+const referenciaChat = parametrosChat.get("fecha");
+let alertaChat = $("chat_pagina") && referenciaChat && Number.isFinite(Date.parse(referenciaChat))
+  && VARIABLES.includes(parametrosChat.get("variable")) ? {
+    fecha: referenciaChat, variable: parametrosChat.get("variable"), lecturaId: parametrosChat.get("lecturaId")
+  } : null;
+function mostrarReferenciaChat() {
+  $("alerta_chat").hidden = !alertaChat;
+  if (alertaChat) $("referencia_chat").textContent = "Alerta de " + UMBRALES[alertaChat.variable].nombre + " · " + formatearFecha(alertaChat.fecha);
+  const sugerencias = alertaChat ? ["¿Por qué esta alerta?", "pH", "Ver predicción"] : ["Último pH", "Turbidez actual", "Última lectura"];
+  if ($("consultas_rapidas")) {
+    [...$("consultas_rapidas").children].forEach((b,i) => b.textContent = sugerencias[i]);
+  }
+}
+const MENSAJE_BIENVENIDA = "¿Qué quieres consultar del tanque seleccionado? Puedes pedir la última medición o comparar sus parámetros.";
 const MENSAJE_ERROR = "No pude conectar con el servicio de análisis en este momento. Mientras tanto, puedes revisar la categoría de calidad y los valores del Dashboard. Si el problema continúa, avisa al administrador del sistema.";
-const MENSAJE_INVALIDO = "Tu pregunta contiene caracteres que no puedo procesar. Escríbela usando solo letras, números y signos de puntuación.";
+const MENSAJE_LARGO = `Tu pregunta supera el límite de ${LIMITE_PREGUNTA} caracteres. Resume tu consulta e inténtalo de nuevo.`;
+const MENSAJE_DETENIDO = "Generación detenida. Puedes escribir otra pregunta cuando quieras.";
 
 let chatEnviando = false;
+// AbortController de la generación en curso; permite el botón Detener.
+let chatAbort = null;
+// Metadatos del último evento 'meta' recibido (tanque, fecha de lectura, origen).
+let ultimoMetaChat = null;
 // Historial reciente de la conversación para que la IA mantenga el contexto.
 let chatHistorial = [];
 
@@ -53,37 +74,20 @@ function agregarTextoFormateado(contenedor, texto) {
   }
 }
 
-// Añade al historial un mensaje del usuario o de HelioWater con el formato visual del chat.
+// Añade al historial un mensaje del usuario o de la IA sin avatares, solo burbujas limpias.
 function agregarMensaje(autor, texto) {
   const esIA = autor === "ia";
   const mensaje = document.createElement("li");
   mensaje.dataset.autor = autor;
 
-  if (esIA) {
-    const avatar = document.createElement("span");
-    avatar.className = "chat_avatar_mini";
-    avatar.setAttribute("aria-hidden", "true");
-    avatar.innerHTML = '<svg class="icono"><use href="#i_logo"/></svg>';
-    mensaje.append(avatar);
-  }
-
   const burbuja = document.createElement("div");
   burbuja.className = "chat_burbuja";
-
-  const meta = document.createElement("div");
-  meta.className = "chat_meta";
-  const autorTexto = document.createElement("strong");
-  autorTexto.textContent = esIA ? "HelioWater" : "Tú";
-  const hora = document.createElement("time");
-  hora.dateTime = new Date().toISOString();
-  hora.textContent = horaChat();
-  meta.append(autorTexto, hora);
 
   const cuerpo = document.createElement("div");
   cuerpo.className = "chat_texto";
   agregarTextoFormateado(cuerpo, texto);
 
-  burbuja.append(meta, cuerpo);
+  burbuja.append(cuerpo);
 
   if (esIA) {
     const copiar = document.createElement("button");
@@ -92,7 +96,7 @@ function agregarMensaje(autor, texto) {
     copiar.innerHTML = '<svg class="icono" aria-hidden="true"><use href="#i_copiar"/></svg> Copiar';
     copiar.addEventListener("click", async () => {
       try {
-        await navigator.clipboard.writeText(texto);
+        await navigator.clipboard.writeText(cuerpo.textContent);
         copiar.lastChild.textContent = " Copiado";
         setTimeout(() => { copiar.lastChild.textContent = " Copiar"; }, 1800);
       } catch {
@@ -117,11 +121,17 @@ function actualizarContextoChat(ultima) {
   $("chat_contexto_texto").textContent = `En línea · ${tanque} · Calidad ${ultima.clasificacion.toLowerCase()}`;
 }
 
+// Detiene la generación en curso si la hay.
+function detenerGeneracion() {
+  if (chatAbort) chatAbort.abort();
+}
+
 // Limpia el historial y comienza una conversación nueva con el saludo inicial.
 function nuevaConversacion() {
+  detenerGeneracion();
   chatHistorial = [];
   $("chat_mensajes").replaceChildren();
-  agregarMensaje("ia", MENSAJE_BIENVENIDA);
+  agregarMensaje("ia", alertaChat ? "¿Qué quieres saber de la medición que generó esta alerta?" : MENSAJE_BIENVENIDA);
   $("chat_entrada").value = "";
   actualizarContadorChat();
   $("chat_estado").hidden = true;
@@ -132,7 +142,7 @@ function nuevaConversacion() {
 function abrirChat(preguntaInicial) {
   $("chat_ia").hidden = false;
   $("boton_chat").hidden = true;
-  if (!$("chat_mensajes").children.length) agregarMensaje("ia", MENSAJE_BIENVENIDA);
+  if (!$("chat_mensajes").children.length) agregarMensaje("ia", alertaChat ? "¿Qué quieres saber de la medición que generó esta alerta?" : MENSAJE_BIENVENIDA);
   if (preguntaInicial) enviarPregunta(preguntaInicial);
   else $("chat_entrada").focus();
 }
@@ -143,8 +153,16 @@ function cerrarChat() {
   $("boton_chat").focus();
 }
 
-// Solo letras, números y signos básicos de puntuación
-const preguntaValida = (pregunta) => /^[\p{L}\p{N}\s¿?¡!.,:;()%/-]+$/u.test(pregunta);
+// Entrada flexible: se aceptan errores de escritura, texto pegado, símbolos
+// (µS/cm), comillas, emojis y saltos de línea. Solo se quitan caracteres de
+// control que no tienen sentido en una pregunta.
+function limpiarPregunta(texto) {
+  return String(texto ?? "")
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/[ \t]+\n/g, "\n")
+    .trim();
+}
 
 // Respuesta simulada. En producción el backend consulta la IA con la lectura y los registros recientes.
 function responderDemo(pregunta) {
@@ -164,7 +182,16 @@ function responderDemo(pregunta) {
 // Actualiza el contador de caracteres del compositor.
 function actualizarContadorChat() {
   const entrada = $("chat_entrada");
-  if (entrada && $("chat_contador")) $("chat_contador").textContent = `${entrada.value.length}/300`;
+  const contador = $("chat_contador");
+  if (entrada && contador) {
+    contador.textContent = `${entrada.value.length}/${LIMITE_PREGUNTA}`;
+    contador.dataset.activo = entrada.value.length > 0 ? "si" : "no";
+  }
+  // El textarea crece con el texto hasta un máximo razonable.
+  if (entrada) {
+    entrada.style.height = "auto";
+    entrada.style.height = `${Math.min(entrada.scrollHeight, 150)}px`;
+  }
 }
 
 // Bloquea el envío mientras se espera la respuesta para evitar consultas duplicadas.
@@ -172,41 +199,268 @@ function establecerEstadoEnvio(activo) {
   chatEnviando = activo;
   $("chat_estado").hidden = !activo;
   $("boton_enviar_chat").disabled = activo;
+  if ($("boton_detener_chat")) $("boton_detener_chat").hidden = !activo;
   $("chat_entrada").setAttribute("aria-busy", activo ? "true" : "false");
   if (!activo) $("chat_mensajes").scrollTop = $("chat_mensajes").scrollHeight;
 }
 
-async function enviarPregunta(pregunta) {
+// Llama al chat del gateway y procesa el flujo NDJSON: meta, token, fin, error.
+async function llamarApiChat(cuerpo, { onMeta, onToken, onFin, signal } = {}) {
+  let respuesta;
+  try {
+    respuesta = await fetch(CONFIG.apiBase + CONFIG.endpoints.chat, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${sesion?.token ?? ""}` },
+      body: JSON.stringify(cuerpo),
+      signal
+    });
+  } catch (error) {
+    if (error?.name === "AbortError") throw error;
+    throw new Error(`No se pudo conectar con el gateway en ${window.location.origin}. Verifica que esté ejecutándose.`);
+  }
+
+  if (respuesta.status === 401 && sesion?.token) {
+    sesion = null;
+    sessionStorage.removeItem(CLAVE_SESION);
+    window.location.replace("login.html");
+    throw new Error("La sesión expiró. Vuelve a iniciar sesión.");
+  }
+
+  if (!respuesta.ok) {
+    let mensaje = `Error ${respuesta.status}`;
+    try {
+      const cuerpoError = await respuesta.json();
+      if (cuerpoError?.message) mensaje = cuerpoError.message;
+    } catch {
+      // La respuesta no traía JSON; se conserva el mensaje genérico.
+    }
+    throw new Error(mensaje);
+  }
+
+  const lector = respuesta.body?.getReader?.();
+  if (!lector) throw new Error("El servidor no devolvió un flujo de respuesta válido.");
+
+  const decodificador = new TextDecoder();
+  let buffer = "";
+  const procesarLinea = (linea) => {
+    if (!linea.trim()) return null;
+    let evento;
+    try { evento = JSON.parse(linea); } catch { return null; }
+    if (evento.tipo === "meta") onMeta?.(evento);
+    else if (evento.tipo === "token" && typeof evento.texto === "string") onToken?.(evento.texto);
+    else if (evento.tipo === "fin") onFin?.(evento);
+    else if (evento.tipo === "error") throw new Error(evento.message || "Error del servidor");
+    return evento;
+  };
+
+  const limite = new Promise((_, rechazar) => setTimeout(() => rechazar(new Error("tiempo agotado")), TIEMPO_MAXIMO_CHAT_MS));
+  const consumir = (async () => {
+    while (true) {
+      const { done, value } = await lector.read();
+      if (done) break;
+      buffer += decodificador.decode(value, { stream: true });
+      let corte;
+      while ((corte = buffer.indexOf("\n")) >= 0) {
+        procesarLinea(buffer.slice(0, corte));
+        buffer = buffer.slice(corte + 1);
+      }
+    }
+    buffer += decodificador.decode();
+    if (buffer.trim()) procesarLinea(buffer);
+  })();
+
+  await Promise.race([consumir, limite]);
+}
+
+// Sección plegable con los datos verificables usados para generar la respuesta.
+function agregarProgresoChat(burbuja, meta, fin) {
+  const detalles = document.createElement("details");
+  detalles.className = "chat_progreso";
+  const resumen = document.createElement("summary");
+  resumen.textContent = "Progreso y datos consultados";
+  const lista = document.createElement("ul");
+
+  const agregarLinea = (etiqueta, valor) => {
+    if (valor === null || valor === undefined || valor === "") return;
+    const item = document.createElement("li");
+    const fuerte = document.createElement("strong");
+    fuerte.textContent = etiqueta + ": ";
+    item.append(fuerte, document.createTextNode(valor));
+    lista.append(item);
+  };
+
+  const estado = fin?.cancelado ? "Detenida por el usuario"
+    : fin?.fuente === "openrouter" ? "Respuesta generada por la IA"
+    : "Respuesta de respaldo (Análisis local)";
+  agregarLinea("Estado", estado);
+  agregarLinea("Tanque", meta?.tanque ? (typeof nombreTanque === "function" ? nombreTanque(meta.tanque) : meta.tanque) : null);
+  agregarLinea("Lectura utilizada", meta?.fechaLectura ? formatearFecha(meta.fechaLectura) : null);
+  agregarLinea("Registros consultados", meta?.registros != null ? String(meta.registros) : null);
+  agregarLinea("Fuente de datos", meta?.origen === "base_de_datos" ? "Base de datos" : meta?.origen ? "Base de datos de prueba" : null);
+  agregarLinea("Proveedor", fin?.fuente === "openrouter" ? `OpenRouter · ${fin.modelo || "modelo configurado"}` : fin ? "Reglas locales" : null);
+
+  detalles.append(resumen, lista);
+  burbuja.append(detalles);
+}
+
+// Muestra el aviso de que la respuesta es un análisis local, no del proveedor.
+function marcarAnalisisLocal(burbuja) {
+  const etiqueta = document.createElement("p");
+  etiqueta.className = "chat_etiqueta_fuente";
+  const fuerte = document.createElement("strong");
+  fuerte.textContent = "Análisis local";
+  etiqueta.append(fuerte, document.createTextNode(" — el proveedor de IA no respondió; respuesta generada con las reglas del sistema."));
+  burbuja.insertBefore(etiqueta, burbuja.querySelector(".chat_texto"));
+}
+
+async function enviarPregunta(preguntaOriginal) {
   if (chatEnviando) return;
-  pregunta = pregunta.trim();
+  const pregunta = limpiarPregunta(preguntaOriginal);
   if (!pregunta) return;
-  if (!preguntaValida(pregunta)) return agregarMensaje("ia", MENSAJE_INVALIDO);
+  if (pregunta.length > LIMITE_PREGUNTA) {
+    agregarMensaje("ia", MENSAJE_LARGO);
+    return;
+  }
 
   agregarMensaje("usuario", pregunta);
   $("chat_entrada").value = "";
   actualizarContadorChat();
   establecerEstadoEnvio(true);
+  ultimoMetaChat = null;
 
-  // Nodo de referencia solo cuando el chat está dentro del dashboard; en la página completa se omite.
-  const nodoId = (typeof nodoActual === "function" && $("selector_tanque")) ? nodoActual() : undefined;
+  const selector = $("selector_tanque") || $("tanque_chat");
+  const nodoId = selector.value;
+  const abort = new AbortController();
+  chatAbort = abort;
+
+  // Burbuja de la IA que se va llenando conforme llegan los fragmentos.
+  const mensajeIA = agregarMensaje("ia", "");
+  const cuerpoIA = mensajeIA.querySelector(".chat_texto");
+  const burbujaIA = mensajeIA.querySelector(".chat_burbuja");
+  let textoParcial = "";
+  let textoRenderizado = "";
+  let programarRender = false;
+  const alFrame = typeof requestAnimationFrame === "function" ? requestAnimationFrame : (fn) => setTimeout(fn, 0);
+  const renderParcial = () => {
+    if (programarRender) return;
+    programarRender = true;
+    alFrame(() => {
+      programarRender = false;
+      if (textoParcial === textoRenderizado) return;
+      textoRenderizado = textoParcial;
+      cuerpoIA.replaceChildren();
+      agregarTextoFormateado(cuerpoIA, textoParcial);
+      $("chat_mensajes").scrollTop = $("chat_mensajes").scrollHeight;
+    });
+  };
+
+  const estadoChat = $("chat_estado");
+  const textoEstado = estadoChat?.querySelector("span:last-child");
+  const marcarEstado = (texto) => { if (textoEstado) textoEstado.textContent = texto; };
+
+  let finEvento = null;
 
   try {
-    const consulta = CONFIG.usarDatosDemo
-      ? new Promise((resolverConsulta) => setTimeout(() => resolverConsulta({ respuesta: responderDemo(pregunta) }), 700))
-      : llamarApi(CONFIG.endpoints.chat, {
-          method: "POST",
-          body: JSON.stringify({ nodoId, pregunta, historial: chatHistorial.slice(-8) })
-        });
-    const limite = new Promise((_, rechazarConsulta) => setTimeout(() => rechazarConsulta(new Error("tiempo agotado")), TIEMPO_MAXIMO_CHAT_MS));
-    const respuesta = (await Promise.race([consulta, limite])).respuesta;
-    agregarMensaje("ia", respuesta);
-    chatHistorial.push({ rol: "usuario", contenido: pregunta }, { rol: "ia", contenido: respuesta });
-    chatHistorial = chatHistorial.slice(-12);
-  } catch {
-    agregarMensaje("ia", MENSAJE_ERROR);
+    if (!nodoId) throw new Error("Sin tanque");
+
+    if (CONFIG.usarDatosDemo) {
+      // Modo demostración sin backend: respuesta simulada local.
+      const respuesta = await new Promise((resolver) => setTimeout(() => resolver(responderDemo(pregunta)), 700));
+      if (abort.signal.aborted) throw new DOMException("Detenido", "AbortError");
+      textoParcial = respuesta;
+      renderParcial();
+      finEvento = { fuente: "local" };
+    } else {
+      await llamarApiChat(
+        { nodoId, pregunta, alerta: alertaChat, historial: chatHistorial.slice(-8) },
+        {
+          signal: abort.signal,
+          onMeta: (meta) => {
+            ultimoMetaChat = meta;
+            marcarEstado("Generando respuesta…");
+          },
+          onToken: (trozo) => { textoParcial += trozo; renderParcial(); },
+          onFin: (evento) => { finEvento = evento; }
+        }
+      );
+    }
+
+    if (selector.value !== nodoId) return;
+    if ($("selector_tanque") && finEvento?.lectura && finEvento.lectura.fecha !== ultimaLectura(nodoId)?.fecha) {
+      lecturas.push(finEvento.lectura);
+      lecturas.sort((a, b) => Date.parse(a.fecha) - Date.parse(b.fecha));
+      actualizarDashboard();
+      renderEstadoNodos();
+      filtrarLecturas();
+    }
+
+    // Dibuja el texto final completo y la sección de progreso.
+    cuerpoIA.replaceChildren();
+    agregarTextoFormateado(cuerpoIA, textoParcial || finEvento?.respuesta || "");
+    textoRenderizado = textoParcial;
+    if (finEvento?.fuente === "local") marcarAnalisisLocal(burbujaIA);
+    agregarProgresoChat(burbujaIA, ultimoMetaChat, finEvento);
+    $("chat_mensajes").scrollTop = $("chat_mensajes").scrollHeight;
+
+    const respuestaFinal = textoParcial || finEvento?.respuesta || "";
+    if (respuestaFinal && !abort.signal.aborted) {
+      chatHistorial.push({ rol: "usuario", contenido: pregunta }, { rol: "ia", contenido: respuestaFinal });
+      chatHistorial = chatHistorial.slice(-12);
+    }
+  } catch (error) {
+    if (error?.name === "AbortError" || abort.signal.aborted) {
+      // Detención voluntaria: se conserva lo escrito y se avisa.
+      cuerpoIA.replaceChildren();
+      agregarTextoFormateado(cuerpoIA, (textoParcial || "") + (textoParcial ? "\n\n" : "") + MENSAJE_DETENIDO);
+      agregarProgresoChat(burbujaIA, ultimoMetaChat, { cancelado: true });
+      $("chat_mensajes").scrollTop = $("chat_mensajes").scrollHeight;
+    } else if (selector.value === nodoId) {
+      mensajeIA.remove();
+      if (alertaChat && /medici[oó]n de la alerta/i.test(error?.message || "")) {
+        agregarMensaje("ia", "No pude recuperar la medición de la alerta. Vuelve a abrirla desde las notificaciones.");
+      } else {
+        agregarMensajeError(error?.message || MENSAJE_ERROR, pregunta);
+      }
+    }
   } finally {
+    chatAbort = null;
     establecerEstadoEnvio(false);
     $("chat_entrada").focus();
+  }
+}
+
+// Mensaje de error con opción de reintentar la misma pregunta.
+function agregarMensajeError(mensaje, pregunta) {
+  const li = agregarMensaje("ia", mensaje);
+  const burbuja = li.querySelector(".chat_burbuja");
+  const reintentar = document.createElement("button");
+  reintentar.type = "button";
+  reintentar.className = "chat_copiar chat_reintentar";
+  reintentar.textContent = "Reintentar";
+  reintentar.addEventListener("click", () => enviarPregunta(pregunta));
+  burbuja.append(reintentar);
+}
+
+async function prepararTanqueChat() {
+  const selector = $("tanque_chat");
+  try {
+    await cargarTanques();
+    selector.replaceChildren(...tanques.map(t => new Option(t.nombre, t.nodoId)));
+    const elegido = alertaChat ? parametrosChat.get("nodoId") : sessionStorage.getItem("tanqueElegido");
+    if (alertaChat) {
+      selector.value = elegido;
+      mostrarReferenciaChat();
+      if (selector.value) sessionStorage.setItem("tanqueElegido", elegido);
+    }
+    if (tanques.some(t => t.nodoId === elegido)) selector.value = elegido;
+    selector.disabled = !selector.value;
+    if (!selector.value) {
+      $("chat_mensajes").replaceChildren();
+      agregarMensaje("ia", "Todavía no hay tanques registrados en la base de datos. Vuelve a abrir el chat cuando se reciba la primera medición.");
+      $("boton_nueva_conversacion").disabled = true;
+    }
+  } catch {
+    agregarMensaje("ia", MENSAJE_ERROR);
   }
 }
 
@@ -224,13 +478,38 @@ function conectarChat() {
       if (evento.key === "Escape" && $("chat_ia") && !$("chat_ia").hidden) cerrarChat();
     });
   } else if (!$("chat_mensajes").children.length) {
-    agregarMensaje("ia", MENSAJE_BIENVENIDA);
+    agregarMensaje("ia", alertaChat ? "¿Qué quieres saber de la medición que generó esta alerta?" : MENSAJE_BIENVENIDA);
     $("chat_entrada").focus();
   }
 
+  if (esPagina) {
+    const activar = disponible => {
+      $("chat_entrada").disabled = !disponible;
+      $("boton_enviar_chat").disabled = !disponible;
+    };
+    activar(false);
+    prepararTanqueChat().then(() => activar(Boolean($("tanque_chat").value)));
+  }
+  ($("selector_tanque") || $("tanque_chat")).addEventListener("change", evento => {
+    if (alertaChat) {
+      alertaChat = null;
+      history.replaceState(null, "", location.pathname);
+      mostrarReferenciaChat();
+    }
+    sessionStorage.setItem("tanqueElegido", evento.target.value);
+    nuevaConversacion();
+  });
   $("boton_nueva_conversacion")?.addEventListener("click", nuevaConversacion);
   $("form_chat")?.addEventListener("submit", (evento) => { evento.preventDefault(); enviarPregunta($("chat_entrada").value); });
   $("chat_entrada")?.addEventListener("input", actualizarContadorChat);
+  // Enter envía; Shift+Enter inserta un salto de línea.
+  $("chat_entrada")?.addEventListener("keydown", (evento) => {
+    if (evento.key === "Enter" && !evento.shiftKey) {
+      evento.preventDefault();
+      $("form_chat")?.requestSubmit();
+    }
+  });
+  $("boton_detener_chat")?.addEventListener("click", () => { if (chatAbort) chatAbort.abort(); });
   // Las preguntas sugeridas solo aplican al chat flotante del dashboard
   if (esFlotante && $("chat_sugerencias")) {
     $("chat_sugerencias").addEventListener("click", (evento) => {

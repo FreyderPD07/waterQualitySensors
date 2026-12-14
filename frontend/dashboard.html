@@ -4,9 +4,6 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Dashboard | WaterMLdetect</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles/styles.css">
 </head>
 <body>
@@ -76,7 +73,7 @@
           
           <!-- Notificaciones con panel desplegable e insignia contadora de alertas sin leer -->
           <div class="notificaciones">
-            <button type="button" id="boton_notificaciones" class="boton_notificaciones" aria-label="Ver notificaciones" aria-expanded="false">
+            <button type="button" id="boton_notificaciones" aria-controls="panel_notificaciones" class="boton_notificaciones" aria-label="Ver notificaciones" aria-expanded="false">
               <svg class="icono" aria-hidden="true"><use href="#i_alertas"/></svg>
               <span id="insignia_notificaciones" class="insignia_notificaciones" hidden>0</span>
             </button>
@@ -85,13 +82,14 @@
                 <strong>Notificaciones</strong>
                 <button type="button" id="boton_marcar_todas" class="enlace_secundario">Marcar todas</button>
               </header>
+              <div id="estado_campana" aria-label="Última lectura por tanque"></div>
               <ul id="lista_notificaciones" class="lista_notificaciones"></ul>
               <button type="button" id="ver_todas_notificaciones" class="enlace_secundario panel_notificaciones_todas">Ver centro de alertas</button>
             </div>
           </div>
           
           <!-- Timestamp de la lectura más reciente devuelta por el sensor -->
-          <p>Última lectura: <time id="fecha_ultima_lectura">—</time></p>
+          <p class="ultima_medicion"><span><span id="etiqueta_fecha">Última lectura</span> · <time id="fecha_ultima_lectura">—</time></span></p>
         </header>
 
         <div class="vistas">
@@ -104,14 +102,19 @@
               <span id="clasificacion_general" class="insignia">Sin datos</span>
             </header>
 
+            <div id="contexto_alerta" hidden>
+              <span id="detalle_alerta" role="status"></span>
+              <button type="button" class="boton_secundario" id="volver_actual">Ver última lectura</button>
+            </div>
+
             <!-- Tarjetas de Métricas: Inyección dinámica HTML de tarjetas (pH, Turbidez, Conductividad, Temp) -->
-            <section id="tarjetas_metricas" aria-label="Parámetros fisicoquímicos"></section>
+            <section id="tarjetas_metricas" aria-live="polite" aria-label="Parámetros fisicoquímicos"></section>
 
             <section class="rejilla_dashboard">
               <!-- Panel de Gráfica Temporal (Chart.js) -->
               <article class="panel panel_grafica">
                 <header class="encabezado_panel">
-                  <h3>Últimas 24 horas</h3>
+                  <div><h3 id="periodo_principal">Últimas 24 horas</h3><small id="punto_principal" aria-live="polite"></small></div>
                   <!-- Selector de Variable a Graficar (pH, turbidez, conductividad, temperatura) -->
                   <select id="variable_grafica_principal" aria-label="Variable a graficar"></select>
                 </header>
@@ -146,7 +149,7 @@
                       <h3 id="ia_titulo">HelioWater</h3>
                       <p>Asistente de calidad del agua</p>
                     </div>
-                    <span class="ia_insignia">Análisis en vivo</span>
+                    <span class="ia_insignia">Última lectura</span>
                   </header>
 
                   <!-- Explicación en lenguaje claro del estado del agua -->
@@ -166,7 +169,7 @@
                 </article>
               </aside>
             </section>
-            <p class="nota_legal">La clasificación es una evaluación predictiva basada en IA y no reemplaza los análisis de laboratorio oficiales.</p>
+            <p class="nota_legal">La clasificación usa los umbrales configurados y no reemplaza los análisis de laboratorio.</p>
           </section>
 
           <!-- ---------- MÓDULO 2: HISTORIAL DE LECTURAS DE SENSORES ---------- -->
@@ -195,13 +198,13 @@
                   <input id="filtro_hasta" type="date" name="hasta" aria-label="Fecha final">
                 </span></p>
               <!-- Selector de filtro por nodo -->
-              <p><label for="filtro_nodo">Nodo</label><select id="filtro_nodo" name="nodo"></select></p>
+              <p><label for="filtro_nodo">Tanque</label><select id="filtro_nodo" name="nodo"></select></p>
               <p class="acciones">
-                <button type="submit" class="boton_principal">Filtrar</button>
                 <!-- Botón de Exportación a archivo CSV: solo se muestra al rol admin -->
                 <button type="button" id="boton_exportar" class="boton_secundario">Exportar CSV</button>
               </p>
               <!-- Mensaje de error en filtros de fecha incoherentes -->
+              <output id="resumen_lecturas" aria-live="polite"></output>
               <output id="error_filtros" class="mensaje_error"></output>
             </form>
 
@@ -253,7 +256,6 @@
                 </select></p>
               <!-- Selector de la variable fisicoquímica a analizar -->
               <p><label for="variable_tendencia">Variable</label><select id="variable_tendencia" name="variable"></select></p>
-              <p class="acciones"><button type="submit" class="boton_principal">Consultar</button></p>
             </form>
             
             <section class="rejilla_dashboard">
@@ -276,7 +278,7 @@
               <h2>Predicciones ML</h2>
               <span class="ia_insignia"><svg class="icono" aria-hidden="true"><use href="#i_ml"/></svg>Random Forest</span>
             </header>
-            <p class="nota_vista">Salida del modelo Random Forest entrenado con las lecturas históricas: la clase que el modelo predice para cada tanque. Para interpretación y recomendaciones usa el Asistente IA.</p>
+            <p class="nota_vista">El bosque clasifica cada medición con un modelo entrenado con ejemplos sintéticos. El porcentaje de votos indica cuántos árboles coincidieron en la clasificación.</p>
 
             <form id="filtros_predicciones" class="barra_filtros">
               <p><label for="filtro_periodo_ml">Periodo</label>
@@ -286,8 +288,7 @@
                   <option value="720">Últimos 30 días</option>
                   <option value="8760">Último año</option>
                 </select></p>
-              <p><label for="filtro_nodo_ml">Nodo</label><select id="filtro_nodo_ml" name="nodo"></select></p>
-              <p class="acciones"><button type="submit" class="boton_principal">Filtrar</button></p>
+              <p><label for="filtro_nodo_ml">Tanque</label><select id="filtro_nodo_ml" name="nodo"></select></p>
             </form>
 
             <section id="predicciones_ml" aria-label="Predicciones del modelo"></section>

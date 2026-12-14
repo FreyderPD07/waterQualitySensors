@@ -8,29 +8,27 @@ services:
     autoDeploy: false
     healthCheckPath: /api/health
     envVars:
-      - key: PORT
-        value: 4000
       - key: NODE_ENV
         value: production
       - key: DEMO_MODE
         value: false
+      - key: MQTT_ENABLED
+        value: false
       - key: MONGO_DB
-        value: watermldetect
+        value: Monitoreo_Agua
       - key: MONGO_URL
-        generateValue: true
+        sync: false
       - key: TOKEN_SECRET
         generateValue: true
       - key: ADMIN_EMAIL
-        value: admin@watermldetect.com
+        value: demo@watermldetect.com
       - key: OPENROUTER_API_KEY
-        generateValue: true
+        sync: false
       - key: OPENROUTER_MODEL
-        value: meta-llama/llama-3.1-8b-instruct
+        value: deepseek/deepseek-v4.1-flash-1214
       - key: OPENROUTER_URL
         value: https://openrouter.ai/api/v1/chat/completions
       - key: OPENROUTER_SITE_URL
         value: https://watermldetect-app.onrender.com
       - key: OPENROUTER_APP_NAME
         value: WaterMLdetect
-      - key: OPENROUTER_FALLBACK_MODELS
-        value: google/gemma-4-31b-it:free,inclusionai/ling-3.2-flash:free,baidu/ernie-5.5-flash-preview:free,dots-studio/dots-3-note-preview:free,thinkingmachines/inkling-2-small:free,google/gemma-4-26b-a4b-it:free

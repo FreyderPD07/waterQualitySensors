@@ -56,13 +56,13 @@ flowchart LR
         Clasificación de calidad
         Reportes y predicciones"]
         IA["Asistente IA\n(src/ia.js)
-        OpenRouter + fallback local"]
+        DeepSeek V4.1 Flash vía OpenRouter"]
     end
 
     subgraph DATOS["Persistencia — MongoDB"]
         LEC[("lecturas\nDatos crudos del sensor")]
         PRED[("predicciones\nSalida del modelo ML")]
-        USR[("usuarios · tanques · reportes\n(provisional: migrará a BD relacional)")]
+        USR[("usuarios · tanques · reportes")]
     end
 
     subgraph CLIENTE["Frontend estático"]
@@ -74,7 +74,9 @@ flowchart LR
     TTN -->|MQTT| MQTT
     MQTT --> API
     API --> LEC
-    API --> PRED
+    LEC --> ML["Random Forest · servicioML.js"]
+    ML --> PRED
+    PRED --> API
     API --> USR
     API --> IA
     CLIENTE -->|HTTP + JWT| API
@@ -86,7 +88,7 @@ flowchart LR
 |---|---|
 | Gateway único (API + estáticos) | Un solo proceso y un solo puerto simplifican despliegue y desarrollo |
 | Colección `predicciones` separada de `lecturas` | Los datos crudos del sensor nunca se mezclan con la salida del modelo; cada predicción guarda sus entradas para auditoría |
-| Clasificación en el backend | El umbral/Random Forest se aplica al guardar, así todos los clientes ven el mismo resultado |
+| Clasificación | El panel presenta umbrales. El servicio independiente guarda la clase y los votos del bosque por lectura. |
 | JWT en `sessionStorage` | Sesión que no persiste al cerrar la pestaña del navegador |
 
 ---
@@ -148,13 +150,16 @@ sequenceDiagram
     participant TTN as The Things Network
     participant GW as Gateway (Fastify)
     participant DB as MongoDB
+    participant ML as Random Forest
+    participant IA as DeepSeek V4.1 Flash vía OpenRouter
     participant U as Usuario (navegador)
 
     S->>TTN: Lectura (pH, turbidez, conductividad, temp.)
     TTN->>GW: Mensaje MQTT (uplink)
     GW->>DB: Guarda dato crudo en "lecturas"
-    GW->>GW: Normaliza y clasifica (calidad.js)
-    GW->>DB: Guarda predicción en "predicciones"
+    ML->>DB: Busca lecturas sin predicción
+    DB-->>ML: Lecturas crudas
+    ML->>DB: Guarda clase, entradas, votos e ID de lectura
 
     U->>GW: POST /api/auth/login
     GW-->>U: JWT (rol admin o comunero)
@@ -164,7 +169,12 @@ sequenceDiagram
     U->>U: Renderiza dashboard, gráficas y tarjetas ML
 
     U->>GW: POST /api/ia/chat (pregunta + historial)
-    GW->>GW: Consulta contexto de lecturas + OpenRouter
+    GW->>DB: Última lectura, historial y predicción por ID
+    DB-->>GW: Contexto del tanque
+    opt Pregunta interpretativa
+        GW->>IA: Pregunta, historial y contexto
+        IA-->>GW: Interpretación
+    end
     GW-->>U: Respuesta de HelioWater
 
     U->>GW: POST /api/reportes (alteración detectada)
@@ -173,7 +183,7 @@ sequenceDiagram
 
 **Puntos clave del flujo:**
 
-- Las lecturas crudas y las predicciones del modelo se escriben en **colecciones separadas** en el mismo evento de ingesta.
+- Las lecturas crudas y las predicciones del modelo se escriben en **colecciones separadas** en dos procesos independientes.
 - La página pública (`/api/publico/estado`) no pide token y solo devuelve resúmenes, nunca datos exportables.
 - En `DEMO_MODE=true` los pasos 1–5 se simulan en memoria y nada se escribe en MongoDB.
 - Si OpenRouter falla, el asistente responde con el análisis local sin interrumpir el servicio.
@@ -229,9 +239,8 @@ Archivo: `gateway/.env` (nunca se sube a Git; ver `.env.example`).
 | `TOKEN_TTL` | Duración del token |
 | `ADMIN_EMAIL` | Correo que recibe automáticamente el rol **admin** al iniciar sesión |
 | `OPENROUTER_API_KEY` | Clave de OpenRouter para el asistente IA |
-| `OPENROUTER_MODEL` | Modelo principal (por defecto `google/gemini-3.5-flash-lite`) |
+| `OPENROUTER_MODEL` | Modelo principal (por defecto `deepseek/deepseek-v4.1-flash`) |
 | `OPENROUTER_FALLBACK_MODELS` | Modelos alternativos si el principal falla |
-| `LLM_URL` | Servidor compatible con OpenAI opcional |
 
 ---
 
@@ -290,7 +299,11 @@ La colección `predicciones` está **separada** de `lecturas` a propósito: los 
 
 **Datos provisionales en MongoDB:** las colecciones `usuarios`, `tanques` y `reportes` existen por ahora en la misma base, pero están previstas para migrar a una **base de datos relacional independiente** en una etapa posterior del proyecto.
 
-Cada lectura nueva que entra por MQTT o por `/registrar` genera automáticamente un documento en `predicciones` con la clase resultante y las entradas que la produjeron.
+El gateway guarda el paquete decodificado sin modificar los valores. El proceso independiente consulta MongoDB cada 30 segundos y omite paquetes incompletos sin alterar los originales. El índice único de lecturaId evita duplicados. El chat solo usa la predicción de la misma lectura, fecha y tanque.
+
+Desde gateway, npm run semana añade siete días de datos sintéticos para prueba-01 y prueba-02 en intervalos de 15 minutos. Los registros llevan origen sintetico y lote prueba-semana-v1. No se reemplazan lecturas al repetir la carga. npm run ml:once procesa lo pendiente. El servidor inicia automáticamente el servicio, salvo en modo temporal o con ML_ENABLED=false.
+
+El bosque rf-umbrales-v1 usa 41 árboles con muestreo de filas y las cuatro entradas. El entrenamiento reproduce las reglas de calidad sobre ejemplos sintéticos. Los votos indican acuerdo entre árboles. No se ha evaluado con etiquetas de laboratorio. Clasifica la muestra actual y no pronostica mediciones futuras.
 
 ---
 

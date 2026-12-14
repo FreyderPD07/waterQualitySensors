@@ -1,3 +1,4 @@
+import { fork } from 'node:child_process';
 import './env.js';
 import Fastify from 'fastify';
 import path from 'node:path';
@@ -39,6 +40,16 @@ app.setNotFoundHandler((request, reply) => {
     return reply.code(404).send({ status: 'error', message: 'Archivo no encontrado' });
 });
 
+let servicioML;
+let cerrando = false;
+function iniciarML() {
+    servicioML = fork(new URL('./servicioML.js', import.meta.url), [], { execArgv: [], windowsHide: true });
+    servicioML.on('error', error => app.log.error(error.code));
+    servicioML.once('exit', () => {
+        if (!cerrando) setTimeout(iniciarML, 15000).unref();
+    });
+}
+
 const start = async () => {
     try {
         if (demoMode) {
@@ -46,23 +57,33 @@ const start = async () => {
         } else {
             await conectMongoDB();
             await prepararIndices();
-            await connectMqtt();
+            if (process.env.MQTT_ENABLED !== 'false' && process.env.MQTT_USERNAME && process.env.MQTT_PASSWORD) {
+                await connectMqtt();
+            } else {
+                app.log.info('Historial de MongoDB disponible. MQTT desactivado o sin credenciales.');
+            }
         }
 
         await app.listen({
             port: Number(process.env.PORT) || 4000,
-            host: '0.0.0.0'
+            host: process.env.GATEWAY_HOST || '0.0.0.0'
         });
 
+        if (!demoMode && process.env.ML_ENABLED !== 'false') iniciarML();
         app.log.info(`Frontend disponible en http://localhost:${Number(process.env.PORT) || 4000}`);
         console.log(app.printRoutes());
     } catch (error) {
-        app.log.error(error);
+        if (error.name?.startsWith('Mongo')) {
+            app.log.error('Error de MongoDB (%s). Revisa la URI, los permisos y la red de Atlas.', error.code || error.name);
+        } else app.log.error(error);
         process.exit(1);
     }
 };
 
 const cerrar = async () => {
+    if (cerrando) return;
+    cerrando = true;
+    servicioML?.kill();
     await app.close();
     if (!demoMode) {
         await cerrarMqtt();
@@ -71,6 +92,7 @@ const cerrar = async () => {
     process.exit(0);
 };
 
+if (process.send) process.once('disconnect', cerrar);
 process.on('SIGINT', cerrar);
 process.on('SIGTERM', cerrar);
 

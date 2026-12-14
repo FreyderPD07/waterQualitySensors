@@ -5,9 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Monitorea la calidad del agua de tu comunidad con WaterMLdetect.">
   <title>WaterMLdetect | Calidad del agua</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles/styles.css">
 </head>
 <body>
@@ -40,65 +37,23 @@
 
     <section class="contenido_inicio" id="inicio" aria-labelledby="titulo_inicio">
       <div class="mensaje_inicio">
-        <p class="etiqueta_inicio"><span aria-hidden="true"></span> Monitoreo inteligente para tu comunidad</p>
-        <h1 id="titulo_inicio">Cuidar el agua empieza con <span>conocerla.</span></h1>
-        <p class="descripcion_inicio">Sigue la calidad de tus tanques con mediciones claras, alertas oportunas y herramientas que ayudan a tu comunidad a tomar mejores decisiones.</p>
+        <p class="etiqueta_inicio"><span aria-hidden="true"></span> Monitoreo de tanques</p>
+        <h1 id="titulo_inicio">Calidad del agua <span>en tu comunidad</span></h1>
+        <p class="descripcion_inicio">Consulta el pH, la turbidez, la conductividad y la temperatura de cada tanque. Revisa las alertas y compara las lecturas en el tiempo.</p>
         <div class="acciones_inicio">
           <a class="boton_principal" href="login.html" data-destino="dashboard">Ingresar al monitoreo <span aria-hidden="true">→</span></a>
           <a class="boton_secundario" href="registro.html">Crear una cuenta</a>
         </div>
-        <p class="nota_inicio"><svg class="icono" aria-hidden="true"><use href="#i_logo"/></svg>Información del agua para decisiones más conscientes.</p>
       </div>
-      <div class="ilustracion_inicio" role="img" aria-label="Ilustración de una gota de agua rodeada de ondas y datos de monitoreo">
-        <svg class="ondas_inicio" viewBox="0 0 520 520" aria-hidden="true">
-          <defs>
-            <radialGradient id="fondo_onda" cx=".5" cy=".45" r=".55">
-              <stop offset="0" stop-color="#dceefe"/>
-              <stop offset=".65" stop-color="#c8e6fa"/>
-              <stop offset="1" stop-color="#e8f4fd"/>
-            </radialGradient>
-            <linearGradient id="gota_agua" x1=".2" x2=".8" y1="0" y2="1">
-              <stop offset="0" stop-color="#5cc8f2"/>
-              <stop offset=".55" stop-color="#1d8fd1"/>
-              <stop offset="1" stop-color="#0d5aa8"/>
-            </linearGradient>
-            <linearGradient id="brillo_gota" x1="0" x2="0" y1="0" y2="1">
-              <stop offset="0" stop-color="#ffffff" stop-opacity=".9"/>
-              <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
-            </linearGradient>
-          </defs>
-          <circle cx="260" cy="260" r="220" fill="url(#fondo_onda)"/>
-          <circle cx="260" cy="260" r="220" fill="none" stroke="#1d6fd1" stroke-opacity=".3" stroke-width="1.5"/>
-          <circle cx="260" cy="260" r="174" fill="none" stroke="#0e9fd8" stroke-opacity=".2" stroke-dasharray="2 10" stroke-width="1.5"/>
-          <circle cx="260" cy="260" r="133" fill="#ffffff" stroke="#1d6fd1" stroke-opacity=".3"/>
-          <path d="M260 128c-35 45-77 92-77 143a77 77 0 0 0 154 0c0-51-42-98-77-143Z" fill="url(#gota_agua)"/>
-          <path d="M260 128c-35 45-77 92-77 143a77 77 0 0 0 154 0c0-51-42-98-77-143Z" fill="url(#brillo_gota)" opacity=".4"/>
-          <path d="M221 269c3 27 19 43 43 48" fill="none" stroke="#ffffff" stroke-opacity=".9" stroke-linecap="round" stroke-width="7"/>
-          <circle cx="115" cy="172" r="9" fill="#0e9fd8" opacity=".85"/>
-          <circle cx="389" cy="200" r="7" fill="#1d6fd1" opacity=".8"/>
-          <circle cx="363" cy="369" r="10" fill="#12805c" opacity=".85"/>
-          <path d="M124 354h65m-65 13h42" fill="none" stroke="#0e9fd8" stroke-opacity=".55" stroke-linecap="round" stroke-width="4"/>
-          <path d="m349 143 12 12 24-27" fill="none" stroke="#12805c" stroke-linecap="round" stroke-linejoin="round" stroke-width="5"/>
-        </svg>
-        <article class="tarjeta_flotante tarjeta_medicion">
-          <span class="punto_estado" aria-hidden="true"></span>
-          <div><strong>Calidad del agua</strong><small>Información clara para tu comunidad</small></div>
-          <svg class="icono" aria-hidden="true"><use href="#i_logo"/></svg>
-        </article>
-        <article class="tarjeta_flotante tarjeta_lectura">
-          <span class="icono_grafica" aria-hidden="true">
-            <svg class="icono" viewBox="0 0 24 24"><path d="M4 19V5M4 19h16M8 15l4-4 3 3 5-6"/></svg>
-          </span>
-          <div><strong>Todo en un lugar</strong><small>Lecturas · Alertas · Tendencias</small></div>
-        </article>
-        <span class="etiqueta_agua">Cada gota cuenta</span>
+      <div class="ilustracion_inicio">
+        <img class="ondas_inicio" src="gota.svg" width="520" height="520" alt="Gota de agua rodeada de ondas">
       </div>
     </section>
 
     <section class="estado_publico" id="estado_agua" aria-labelledby="titulo_estado">
       <header class="estado_publico_encabezado">
         <div>
-          <p class="etiqueta_inicio"><span aria-hidden="true"></span> Datos en tiempo real</p>
+          <p class="etiqueta_inicio"><span aria-hidden="true"></span> Registros por tanque</p>
           <h2 id="titulo_estado">Estado actual del agua</h2>
         </div>
         <p class="estado_publico_resumen" id="estado_publico_resumen">Consultando los sensores…</p>

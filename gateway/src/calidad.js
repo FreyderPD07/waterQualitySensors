@@ -46,6 +46,8 @@ export function normalizarLectura(documento) {
     if ([ph, turbidez, conductividad, temperatura].some((valor) => valor === null)) return null;
 
     const lectura = {
+        ...(documento._id != null ? { lecturaId: documento._id } : {}),
+        origen: documento.origen || 'sensor',
         nodoId: String(nodoId),
         fecha: fecha.toISOString(),
         ph,
@@ -92,17 +94,20 @@ export function generarAlertas(lecturas, limite = 50) {
         .filter((lectura) => new Date(lectura.fecha).getTime() >= desde)
         .sort((a, b) => new Date(b.fecha) - new Date(a.fecha));
 
+    const recuperados = new Set();
     for (const lectura of recientes) {
         for (const variable of VARIABLES) {
             const estado = estadoParametro(variable, lectura[variable]);
+            const clave = JSON.stringify([lectura.nodoId, variable]);
+            if (estado === 'ok') recuperados.add(clave);
             if (estado === 'ok' || estado === 'sin_dato') continue;
 
-            const horasDeAntiguedad = (ahora - new Date(lectura.fecha).getTime()) / 3600000;
             const configuracion = UMBRALES[variable];
 
             resultado.push({
+                variable, lectura,
                 id: `${lectura.nodoId}-${variable}-${lectura.fecha}`,
-                severidad: horasDeAntiguedad > 36 ? 'resuelta' : estado === 'fuera' ? 'critica' : 'advertencia',
+                severidad: recuperados.has(clave) ? 'resuelta' : estado === 'fuera' ? 'critica' : 'advertencia',
                 titulo: `${configuracion.nombre} ${estado === 'fuera' ? 'fuera de norma' : 'cerca del límite'} - ${lectura.nodoId}`,
                 mensaje: `Valor registrado: ${lectura[variable].toFixed(configuracion.decimales)} ${configuracion.unidad}`,
                 fecha: lectura.fecha,

@@ -33,6 +33,9 @@ export async function ttnSensorRoutes(fastify) {
             });
         }
 
+        if (process.env.MQTT_ENABLED === 'false') {
+            return reply.code(503).send({ status: 'error', message: 'La captura de lecturas está desactivada.' });
+        }
         const { sensorid, ph, temperature, turbidez, conductividad } = request.body;
         const capturadoEn = new Date().toISOString();
         const datos = { ph, temperature, turbidez, conductividad };
